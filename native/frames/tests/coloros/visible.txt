@@ -1,0 +1,82 @@
+WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #0 Window{a14d64a u0 com.omarea.vtools}:
+    mDisplayId=0
+    mOwnerUid=10399 showForAllUsers=false package=com.omarea.vtools appop=CREATE_ACCESSIBILITY_OVERLAY
+    mAttrs={(0,0)(wrapxwrap) gr=TOP CENTER sim={adjust=pan} layoutInDisplayCutoutMode=shortEdges ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN LAYOUT_NO_LIMITS FULLSCREEN HARDWARE_ACCELERATED
+    Requested w=595 h=38 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[-100000,-100000][100000,100000] frame=[1088,0][1683,38] last=[1088,0][1683,38] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #1 Window{7138d8 u0 com.omarea.vtools}:
+    mDisplayId=0
+    mOwnerUid=10399 showForAllUsers=false package=com.omarea.vtools appop=CREATE_ACCESSIBILITY_OVERLAY
+    mAttrs={(0,0)(0x0) sim={adjust=pan} layoutInDisplayCutoutMode=shortEdges ty=ACCESSIBILITY_OVERLAY fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE NOT_TOUCH_MODAL HARDWARE_ACCELERATED
+    Requested w=0 h=0 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[0,0][2772,1272] frame=[1386,636][1386,636] last=[1386,636][1386,636] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #2 Window{727ee7c u0 ScreenDecorOverlayBottom}:
+    mDisplayId=0
+    mOwnerUid=10166 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(wrapxfill) gr=RIGHT CENTER_HORIZONTAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN FLAG_SLIPPERY
+    Requested w=260 h=1272 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[0,0][2772,1272] frame=[2512,0][2772,1272] last=[2512,0][2772,1272] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #3 Window{34a0a7f u0 ScreenDecorOverlay}:
+    mDisplayId=0
+    mOwnerUid=10166 showForAllUsers=true package=com.android.systemui appop=NONE
+    mAttrs={(0,0)(wrapxfill) gr=LEFT CENTER_HORIZONTAL sim={adjust=pan} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+      fl=NOT_FOCUSABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN FLAG_SLIPPERY
+    Requested w=260 h=1272 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[0,0][2772,1272] frame=[0,0][260,1272] last=[0,0][260,1272] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #4 Window{346ae48 u0 OplusOSZoomFloatHandleView#2571}:
+    mDisplayId=0
+    mOwnerUid=1000 showForAllUsers=true package=android appop=NONE
+    mAttrs={(0,0)(fillxfill) gr=TOP LEFT CENTER sim={adjust=pan} layoutInDisplayCutoutMode=always ty=2314 fmt=RGBA_8888
+      fl=NOT_FOCUSABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN LAYOUT_NO_LIMITS HARDWARE_ACCELERATED
+    Requested w=2772 h=1272 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[-100000,-100000][100000,100000] frame=[0,0][2772,1272] last=[0,0][2772,1272] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #5 Window{c944184 u0 GameFloatBarView}:
+    mDisplayId=0
+    mOwnerUid=10135 showForAllUsers=false package=com.oplus.games appop=NONE
+    mAttrs={(-271,154)(wrapx280) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=RGBA_8888
+      fl=NOT_FOCUSABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN LAYOUT_NO_LIMITS FULLSCREEN DISMISS_KEYGUARD HARDWARE_ACCELERATED TRANSLUCENT_STATUS TRANSLUCENT_NAVIGATION
+    Requested w=364 h=280 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[-100000,-100000][100000,100000] frame=[-271,154][93,434] last=[-271,154][93,434] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #6 Window{9ab51f6 u0 PanelContainerHandler|/main/perf}:
+    mDisplayId=0
+    mOwnerUid=10135 showForAllUsers=false package=com.oplus.games appop=NONE
+    mAttrs={(0,0)(fillxfill) sim={adjust=resize} layoutInDisplayCutoutMode=shortEdges ty=APPLICATION_OVERLAY fmt=RGBA_8888 alpha=0.0
+      fl=NOT_FOCUSABLE NOT_TOUCHABLE NOT_TOUCH_MODAL LAYOUT_IN_SCREEN LAYOUT_NO_LIMITS FULLSCREEN DISMISS_KEYGUARD HARDWARE_ACCELERATED TRANSLUCENT_STATUS TRANSLUCENT_NAVIGATION
+    Requested w=2772 h=1272 mLayoutSeq=10801
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[-100000,-100000][100000,100000] frame=[0,0][2772,1272] last=[0,0][2772,1272] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
+  Window #7 Window{3824afc u0 com.tencent.lolm/com.tencent.lolm.lgame}:
+    mDisplayId=0
+    mOwnerUid=10409 showForAllUsers=false package=com.tencent.lolm appop=NONE
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan} layoutInDisplayCutoutMode=shortEdges ty=BASE_APPLICATION fmt=TRANSLUCENT wanim=0x103030d sysuil=true
+      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN FULLSCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH TRANSLUCENT_STATUS DRAWS_SYSTEM_BAR_BACKGROUNDS
+    Requested w=2772 h=1272 mLayoutSeq=10801
+    mActivityRecord=ActivityRecord{2604796 u0 com.tencent.lolm/.lgame t2570}
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    Frames: parent=[0,0][2772,1272] display=[0,0][2772,1272] frame=[0,0][2772,1272] last=[0,0][2772,1272] insetsChanged=false
+    isOnScreen=true
+    isVisible=true
