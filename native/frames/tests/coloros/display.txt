@@ -1,0 +1,9 @@
+  Display: mDisplayId=0 (organized)
+  mCurrentFocus=Window{3824afc u0 com.tencent.lolm/com.tencent.lolm.lgame}
+  mFocusedApp=ActivityRecord{2604796 u0 com.tencent.lolm/.lgame t2570}
+  mFixedRotationLaunchingApp=null
+  mObscuringWindow=null
+    mAwake=true mScreenOnEarly=true mScreenOnFully=true
+    mShowingDream=false mDreamingLockscreen=false
+    isKeyguardShowing=false
+    mTopFullscreenOpaqueWindowState=Window{3824afc u0 com.tencent.lolm/com.tencent.lolm.lgame}

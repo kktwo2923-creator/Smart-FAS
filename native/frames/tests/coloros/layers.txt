@@ -1,0 +1,8 @@
+RequestedLayerState{3824afc com.tencent.lolm/com.tencent.lolm.lgame#8179 parentId=8147}
+RequestedLayerState{VRI-com.tencent.lolm/com.tencent.lolm.lgame#8180 parentId=8179}
+RequestedLayerState{ActivityRecord{2604796 u0 com.tencent.lolm/.lgame t2570}#8147 parentId=8146}
+RequestedLayerState{Bounds for - com.tencent.lolm/com.tencent.lolm.lgame#8183 parentId=8180}
+RequestedLayerState{61dbbbd SurfaceView[com.tencent.lolm/com.tencent.lolm.lgame]#8184 parentId=8183 relativeParentId=8180 z=-2}
+RequestedLayerState{54985 ActivityRecordInputSink com.tencent.lolm/.lgame#8156 parentId=8147 z=-2147483648}
+RequestedLayerState{Background for 61dbbbd SurfaceView[com.tencent.lolm/com.tencent.lolm.lgame]#8186 parentId=8184 relativeParentId=8180 z=-2147483648}
+RequestedLayerState{61dbbbd SurfaceView[com.tencent.lolm/com.tencent.lolm.lgame](BLAST)#8185 parentId=8184}

@@ -1,0 +1,67 @@
+#ifndef SFAS_FRAMES_H
+#define SFAS_FRAMES_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SFAS_PKG_CAP 256
+#define SFAS_LAYER_CAP 512
+#define SFAS_BATCH_CAP 128
+
+typedef struct sfas_frames sfas_frames;
+typedef enum {
+    SFAS_F_OK = 0, SFAS_F_DENIED, SFAS_F_UNKNOWN, SFAS_F_LAYER,
+    SFAS_F_WARMUP, SFAS_F_STALE, SFAS_F_GAP, SFAS_F_IO, SFAS_F_OVERLAY
+} sfas_fstatus;
+typedef enum { SFAS_GATE_UNCONFIRMED=0, SFAS_GATE_CLEAR, SFAS_GATE_OVERLAY } sfas_gate;
+typedef struct {
+    char pkg[SFAS_PKG_CAP];
+    sfas_gate gate;
+    int frame_readable; /* true only with a verified full game window; not a write permit */
+} sfas_foreground;
+sfas_fstatus sfas_frames_inspect(const char *const *allow,size_t count,sfas_foreground *out);
+
+typedef struct {
+    char pkg[SFAS_PKG_CAP], layer[SFAS_LAYER_CAP];
+    size_t n;                       /* ONLY newly observed adjacent presentations */
+    int64_t dt_ns[SFAS_BATCH_CAP];  /* oldest first; unique across OK polls */
+    int64_t last_present_ns;        /* CLOCK_MONOTONIC */
+    int64_t refresh_period_ns;      /* validated --latency header; not measured FPS */
+    double fps;                     /* n * 1e9 / sum(dt_ns) for this batch */
+    size_t window_n;                /* contiguous rolling window, at most 512 intervals */
+    double low1_fps;                /* 1e9 / mean(slowest ceil(N/100) dt); 0 if N<100 */
+    double rolling_fps;             /* mean FPS over the identical window_n indices */
+} sfas_frame_batch;
+
+/* Single owner, sequential calls only. No background tasks, writes or shell. */
+sfas_frames *sfas_frames_new(void);
+void sfas_frames_free(sfas_frames *s);
+void sfas_frames_reset(sfas_frames *s);
+/* Read-only just-in-time foreground check. Exact, non-wildcard allowlist. On
+ * failure pkg is empty. This check alone is NEVER proof of live presentations. */
+sfas_fstatus sfas_frames_guard(const char *const *allow, size_t count,
+                               char pkg[SFAS_PKG_CAP]);
+/* During our bounded system cue only: validate the same window/activity and
+ * a small noninteractive SystemUI text Toast above it. Never authorizes a
+ * CPU write or a frame sample, and refuses all other new visible overlays. */
+sfas_fstatus sfas_frames_cue_guard(sfas_frames *s,const char *pkg,unsigned systemui_uid);
+void sfas_frames_rearm(sfas_frames *s); /* strict poll resets history after the cue */
+/* Rechecks foreground after every SF read, bracketed by this or the previous
+ * poll's proven identity/overlapping ring; any non-OK result => do NOT act;
+ * batch is all zero. Changes/loss of evidence discard history. Never treats
+ * refresh rate, per-second FPS, or a stale sample as a frame interval. */
+sfas_fstatus sfas_frames_poll(sfas_frames *s, const char *const *allow,
+                              size_t count, sfas_frame_batch *batch);
+/* Separate collector for read-only diagnostics. OVERLAY with a nonempty
+ * batch is observation evidence ONLY. Never pass it to an active Session.
+ * Delay is 100ms for >=100Hz serving short history, else 200ms. */
+sfas_fstatus sfas_frames_observe(sfas_frames *s,const char *const *allow,size_t count,
+                                sfas_frame_batch *batch,sfas_foreground *out);
+unsigned sfas_frames_delay_ms(const sfas_frames *s);
+const char *sfas_frames_reason(sfas_fstatus status);
+#ifdef __cplusplus
+}
+#endif
+#endif
