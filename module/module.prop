@@ -1,6 +1,6 @@
 id=ktwo_smartfas
 name=Smart FAS · 游戏帧率调频
-version=0.6.0-preview6
-versionCode=1006
+version=0.7.0-preview7
+versionCode=1007
 author=Ktwo
-description=仅白名单游戏：独立核验应用窗口与 PID，保留上次游戏、帧等待原因及频限回读；不以进程存在冒充调频。首次默认关闭。
+description=仅白名单游戏：减少等帧时重复的窗口查询，浮层切换后重建帧锚；保留独立 PID、频限回读和首次生效提醒。首次默认关闭。

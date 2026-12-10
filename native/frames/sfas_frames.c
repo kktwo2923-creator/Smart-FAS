@@ -285,10 +285,13 @@ sfas_fstatus sfas_frames_cue_guard(sfas_frames *s,const char *pkg,unsigned syste
     }
     free(buf);return r;
 }
-static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out,sfas_foreground *fg,int observe){
+enum frame_mode { FRAME_STRICT, FRAME_OBSERVE, FRAME_ACQUIRE };
+static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out,
+                                sfas_foreground *fg,enum frame_mode mode,const char *const *defer,size_t ndefer){
     if(fg)memset(fg,0,sizeof(*fg));
     if(!out){sfas_frames_reset(s);return SFAS_F_UNKNOWN;}memset(out,0,sizeof(*out));if(!s)return SFAS_F_UNKNOWN;
-    sfas_foreground proof={0};int keep=0;
+    sfas_foreground proof={0};int keep=0,leading_scope=-1;
+    const int acquire=mode==FRAME_ACQUIRE;
     sfas_fstatus r=SFAS_F_DENIED;char *buf=NULL;focus a={0},b={0};char layer[SFAS_LAYER_CAP]={0};int64_t now=mono(),end=now+420*MS;
     if(!allow||!n)goto done;
     if(!now||!(buf=malloc(CAP))){r=SFAS_F_IO;goto done;}
@@ -296,20 +299,47 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
      * The uncached, full guard below is mandatory on EVERY poll. Never bridge
      * the ring across a different window/activity token, PID-like layer id,
      * display period, or a failed guard. This saves a WMS dump per hot poll. */
-    if(s->anchor&&allowed(s->f.pkg,allow,n))a=s->f;
-    else{
+    if(s->anchor&&allowed(s->f.pkg,allow,n)){a=s->f;leading_scope=s->scope;}
+    else if(acquire){
+        r=guard(buf,allow,n,&a,now+300*MS,&proof);
+        if(r==SFAS_F_OK&&allowed(a.pkg,defer,ndefer))r=SFAS_F_DEFERRED;
+        if(r!=SFAS_F_OK&&!(r==SFAS_F_OVERLAY&&proof.frame_readable)){
+            if(fg&&(r==SFAS_F_OVERLAY||r==SFAS_F_DEFERRED))*fg=proof;
+            goto done;
+        }
+        /* Use the leading WMS read to select the layer. Keep its old budget
+         * separate from the frame-read/post-check budget on cold entry. */
+        now=mono();if(now<=0){r=SFAS_F_IO;goto done;}end=now+420*MS;
+        leading_scope=proof.gate==SFAS_GATE_OVERLAY?2:0;
+    }else{
         if(!run("window","displays",NULL,buf,CAP,end)){r=SFAS_F_IO;goto done;}
         r=display(buf,allow,n,&a);if(r!=SFAS_F_OK)goto done;
     }
-    if(!run("SurfaceFlinger","--list",NULL,buf,CAP,end)){r=SFAS_F_IO;goto done;}
-    if(!layer_pick(buf,&a,layer)){r=SFAS_F_LAYER;goto done;}
-    char latency[24*1024];if(!run("SurfaceFlinger","--latency",layer,latency,sizeof(latency),end)){r=SFAS_F_IO;goto done;}
+    char latency[24*1024];sfas_fstatus source=SFAS_F_OK;
+    if(!run("SurfaceFlinger","--list",NULL,buf,CAP,end))source=SFAS_F_IO;
+    else if(!layer_pick(buf,&a,layer))source=SFAS_F_LAYER;
+    else if(!run("SurfaceFlinger","--latency",layer,latency,sizeof(latency),end))source=SFAS_F_IO;
+    if(source!=SFAS_F_OK&&(!acquire||proof.frame_readable)){
+        /* No frames to admit. Report the current attempt's leading check
+         * as a diagnostic on cold reads; it cannot start a Session. */
+        if(fg&&acquire)*fg=proof;
+        r=source;goto done;
+    }
+    /* With only an old anchor, still obtain current WMS evidence on an SF
+     * failure for diagnostics. There is no fallback to the old snapshot. */
+    memset(&proof,0,sizeof(proof));
     r=guard(buf,allow,n,&b,end,&proof);
     if(*proof.pkg&&(!same_win(&a,&b)||strcmp(a.act,b.act))){r=SFAS_F_UNKNOWN;goto done;}
-    if(fg)*fg=proof;
-    if(r!=SFAS_F_OK&&!(observe&&r==SFAS_F_OVERLAY&&proof.frame_readable))goto done;
-    now=mono();if(now<=0||now>end){r=SFAS_F_IO;goto done;}
-    const int scope=observe?(proof.gate==SFAS_GATE_OVERLAY?2:1):0;
+    if(fg&&(!acquire||r==SFAS_F_OK||r==SFAS_F_OVERLAY))*fg=proof;
+    if(r!=SFAS_F_OK&&!(mode!=FRAME_STRICT&&r==SFAS_F_OVERLAY&&proof.frame_readable))goto done;
+    now=mono();if(now<=0||now>end){if(acquire&&fg)memset(fg,0,sizeof(*fg));r=SFAS_F_IO;goto done;}
+    if(acquire&&proof.gate==SFAS_GATE_CLEAR&&allowed(b.pkg,defer,ndefer)){r=SFAS_F_DEFERRED;goto done;}
+    if(source!=SFAS_F_OK){r=source;goto done;}
+    const int scope=proof.gate==SFAS_GATE_OVERLAY?2:mode==FRAME_OBSERVE?1:0;
+    /* When the post-check finds a different visibility scope, even the
+     * last fence in this reply may predate the transition. A cold read must
+     * prove the new scope on both sides before it can seed a new anchor. */
+    if(acquire&&leading_scope!=scope){r=SFAS_F_WARMUP;goto done;}
     if(s->anchor&&s->scope!=scope)sfas_frames_reset(s);
     r=collect(s,&a,layer,latency,now,out);
     if(r==SFAS_F_WARMUP||r==SFAS_F_OK){s->scope=scope;keep=1;}
@@ -320,12 +350,16 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
     return r;
 }
 sfas_fstatus sfas_frames_poll(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out){
-    return poll_frames(s,allow,n,out,NULL,0);
+    return poll_frames(s,allow,n,out,NULL,FRAME_STRICT,NULL,0);
 }
 sfas_fstatus sfas_frames_observe(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out,sfas_foreground *fg){
-    return poll_frames(s,allow,n,out,fg,1);
+    return poll_frames(s,allow,n,out,fg,FRAME_OBSERVE,NULL,0);
+}
+sfas_fstatus sfas_frames_acquire(sfas_frames *s,const char *const *allow,size_t n,
+                                const char *const *defer,size_t ndefer,sfas_frame_batch *out,sfas_foreground *fg){
+    return poll_frames(s,allow,n,out,fg,FRAME_ACQUIRE,defer,ndefer);
 }
 const char *sfas_frames_reason(sfas_fstatus r){
-    static const char *const v[]={"ok","not_allowlisted","foreground_unproven","layer_unproven","warmup","no_fresh_frames","ring_discontinuity","system_read_failed","foreground_overlay"};
+    static const char *const v[]={"ok","not_allowlisted","foreground_unproven","layer_unproven","warmup","no_fresh_frames","ring_discontinuity","system_read_failed","foreground_overlay","retry_backoff"};
     return (unsigned)r<sizeof(v)/sizeof(v[0])?v[r]:"invalid";
 }

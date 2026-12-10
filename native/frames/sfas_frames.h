@@ -13,7 +13,8 @@ extern "C" {
 typedef struct sfas_frames sfas_frames;
 typedef enum {
     SFAS_F_OK = 0, SFAS_F_DENIED, SFAS_F_UNKNOWN, SFAS_F_LAYER,
-    SFAS_F_WARMUP, SFAS_F_STALE, SFAS_F_GAP, SFAS_F_IO, SFAS_F_OVERLAY
+    SFAS_F_WARMUP, SFAS_F_STALE, SFAS_F_GAP, SFAS_F_IO, SFAS_F_OVERLAY,
+    SFAS_F_DEFERRED
 } sfas_fstatus;
 typedef enum { SFAS_GATE_UNCONFIRMED=0, SFAS_GATE_CLEAR, SFAS_GATE_OVERLAY } sfas_gate;
 typedef struct {
@@ -58,6 +59,17 @@ sfas_fstatus sfas_frames_poll(sfas_frames *s, const char *const *allow,
  * batch is observation evidence ONLY. Never pass it to an active Session.
  * Delay is 100ms for >=100Hz serving short history, else 200ms. */
 sfas_fstatus sfas_frames_observe(sfas_frames *s,const char *const *allow,size_t count,
+                                sfas_frame_batch *batch,sfas_foreground *out);
+/* Acquire frames before a Session. A cold read checks WMS before touching SF;
+ * subsequent reads can use the previous proven ring anchor as the first check.
+ * Only OK (clear, with new presentations) can be handed to strict poll in
+ * a Session. OVERLAY intervals are read-only; changing scope discards
+ * the transition batch before acquiring a new anchor. A cold SF source
+ * failure can return the leading window check for diagnosis only.
+ * Deferred packages may be observed under a readable overlay, but never
+ * return OK and a clear deferred package is not sampled on a cold read. */
+sfas_fstatus sfas_frames_acquire(sfas_frames *s,const char *const *allow,size_t count,
+                                const char *const *defer,size_t defer_count,
                                 sfas_frame_batch *batch,sfas_foreground *out);
 unsigned sfas_frames_delay_ms(const sfas_frames *s);
 const char *sfas_frames_reason(sfas_fstatus status);

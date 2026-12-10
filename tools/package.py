@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Smart FAS Preview 6 ARM64 module and corresponding source."""
+"""Package Smart FAS Preview 7 ARM64 module and corresponding source."""
 import argparse, hashlib, json, struct, zipfile
 from pathlib import Path
 
@@ -20,7 +20,7 @@ assert all(p[0] != 3 for p in ph) and all(p[7] >= 16384 for p in ph if p[0] == 1
 assert len(dex) < 65536 and dex[:8] == b'dex\n039\0' and b'Lsmartfas/notify/RootToast;' in dex
 assert struct.unpack_from('<I', dex, 32)[0] == len(dex)
 assert dex[12:32] == hashlib.sha1(dex[32:]).digest()
-version = '0.6.0-preview6'
+version = '0.7.0-preview7'
 name, source = f'SmartFAS-{version}-arm64.zip', f'SmartFAS-{version}-source.zip'
 module = {p.relative_to(root/'module').as_posix(): p.read_bytes() for p in (root/'module').rglob('*') if p.is_file()}
 module['bin/smartfas'], module['bin/fas-toast.dex'] = b, dex
@@ -47,7 +47,7 @@ for d in dirs:
         r = p.relative_to(root)
         if p.is_file() and not any(x.startswith('.') or x=='__pycache__' for x in r.parts) and p.suffix not in {'.pyc','.o','.class','.jar','.dex'}:
             files[r.as_posix()] = p.read_bytes()
-files.update({p:(root/p).read_bytes() for p in ('CMakeLists.txt','README.md','RESULTS.md')})
+files.update({p:(root/p).read_bytes() for p in ('.gitignore','CMakeLists.txt','LICENSE','README.md','RESULTS.md')})
 put(out/source, files)
 meta = {'version':version,'artifacts':{n:{'bytes':(out/n).stat().st_size,'sha256':sha((out/n).read_bytes())} for n in (name,source)},
         'arm64_elf':{'bytes':len(b),'sha256':sha(b),'load_align':[hex(p[7]) for p in ph if p[0]==1]},

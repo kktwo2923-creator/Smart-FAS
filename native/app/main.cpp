@@ -28,7 +28,7 @@ int run() {
     SysIo io;
     Ledger ledger(io,home+"/owned",boot);
     Snap idle;
-    rec.event("service_started",idle,"v0.6.0-preview6");
+    rec.event("service_started",idle,"v0.7.0-preview7");
     const bool hasJournal=access(ledger.path.c_str(),F_OK)==0;
     if(!ledger.recover()){
         idle.state="blocked";idle.reason=ledger.error;
@@ -43,7 +43,6 @@ int run() {
     if(!fs||!preview)return 4;
     Str shownOverlay;
     IdentitySampler identities;
-    sfas_foreground overlayHint{};
     Str prev="!initial!";
     Str waitKey;
     int64_t lastWait=0;
@@ -73,8 +72,7 @@ int run() {
             }else if(!text.empty()){x.state="blocked";x.reason="config_invalid";rec.event("mode_changed",x);}
         }
         if(needReset){
-            sfas_frames_reset(fs.get());sfas_frames_reset(preview.get());
-            overlayHint={};shownOverlay.clear();needReset=false;
+            sfas_frames_reset(fs.get());shownOverlay.clear();needReset=false;
         }
         Snap waiting;
         const bool valid = parseConfig(text, c);
@@ -91,64 +89,44 @@ int run() {
         std::vector<const char*> allow;
         for(auto &[p,g]:c.games)allow.push_back(p.c_str());
         waiting.identity=identities.sample(allow,bootNs());
-        sfas_foreground proof=overlayHint;
-        // The hint only selects which read-only path to try; that path must
-        // recheck WMS on every frame batch and never touches the ledger.
-        auto st=*proof.pkg?SFAS_F_OVERLAY:sfas_frames_inspect(allow.data(),allow.size(),&proof);
-        waiting.foreground(proof);waiting.cue=c.cue?"none":"off";
-        if(st!=SFAS_F_OK){
-            sfas_frames_reset(fs.get());
-            if(st==SFAS_F_DENIED)cueBudget.foreground("");
-            waiting.state="waiting";waiting.reason=sfas_frames_reason(st);
-            waiting.frameStatus=st==SFAS_F_OVERLAY&&!proof.frame_readable?"modal_or_unknown_overlay":sfas_frames_reason(st);
-            if(st==SFAS_F_OVERLAY && proof.frame_readable && read(home+"/config")==text){
-                sfas_frame_batch sample{};sfas_foreground sampled{};
-                const char *only=proof.pkg;
-                const auto rc=sfas_frames_observe(preview.get(),&only,1,&sample,&sampled);
-                waiting.frameStatus=sample.n?"ok":rc==SFAS_F_OVERLAY&&!sampled.frame_readable?"modal_or_unknown_overlay":sfas_frames_reason(rc);
-                if(read(home+"/config")!=text||moduleOff()){
-                    overlayHint={};shownOverlay.clear();sfas_frames_reset(preview.get());continue;
-                }
-                overlayHint=sampled.gate==SFAS_GATE_OVERLAY&&sampled.frame_readable?sampled:sfas_foreground{};
-                if(rc==SFAS_F_OVERLAY&&sample.n&&sampled.gate==SFAS_GATE_OVERLAY){
-                    waiting.foreground(sampled);waiting.state="observe";waiting.phase="observation";
-                    waiting.avg=sample.rolling_fps;waiting.low=sample.window_n>=100?sample.low1_fps:NAN;
-                    waiting.frames=sample.window_n;
-                    if(shownOverlay!=waiting.pkg){
-                        rec.event("observe_ready",waiting,"read_only_present; control_withheld");
-                        shownOverlay=waiting.pkg;rec.put(waiting,true);
-                    }
-                }else if(*sampled.pkg){
-                    waiting.foreground(sampled);
-                    if(sampled.gate!=SFAS_GATE_OVERLAY)waiting.reason=sfas_frames_reason(rc);
-                }else if(rc==SFAS_F_DENIED||rc==SFAS_F_UNKNOWN||rc==SFAS_F_IO||rc==SFAS_F_LAYER){
-                    if(rc==SFAS_F_IO||rc==SFAS_F_LAYER)(void)sfas_frames_inspect(&only,1,&sampled);
-                    waiting.foreground(sampled);
-                    waiting.reason=sampled.gate==SFAS_GATE_OVERLAY?"foreground_overlay":sfas_frames_reason(rc);
-                }
-                waitEvent(waiting);pauseMs(sfas_frames_delay_ms(preview.get()));continue;
-            }
-            overlayHint={};shownOverlay.clear();sfas_frames_reset(preview.get());
-            waitEvent(waiting);pauseMs(1500);continue;
+        // A single collector owns the acquisition anchor. An overlay batch
+        // cannot enter a Session, and leaving that scope starts a new anchor.
+        std::vector<const char*> defer;
+        const auto now=mono();
+        for(auto i=cooldown.begin();i!=cooldown.end();){
+            if(now>=i->second.first)i=cooldown.erase(i);
+            else{defer.push_back(i->first.c_str());++i;}
         }
-        overlayHint={};shownOverlay.clear();sfas_frames_reset(preview.get());
-        const char *focus=proof.pkg;
-        cueBudget.foreground(focus);
-        auto blocked=cooldown.find(focus);
-        if(blocked!=cooldown.end()) {
-            if(mono()<blocked->second.first){
+        sfas_foreground proof{};sfas_frame_batch batch{};
+        auto st=sfas_frames_acquire(fs.get(),allow.data(),allow.size(),defer.data(),defer.size(),&batch,&proof);
+        if(quit||moduleOff()||read(home+"/config")!=text){needReset=true;continue;}
+        waiting.foreground(proof);waiting.cue=c.cue?"none":"off";
+        if(st==SFAS_F_DENIED)cueBudget.foreground("");
+        if(proof.gate==SFAS_GATE_CLEAR)cueBudget.foreground(proof.pkg);
+        const bool overlay=proof.gate==SFAS_GATE_OVERLAY;
+        if(!overlay||!proof.frame_readable)shownOverlay.clear();
+        if(st==SFAS_F_DEFERRED){
+            const auto blocked=cooldown.find(proof.pkg);
+            if(blocked!=cooldown.end()){
                 Snap x=blocked->second.second;x.identity=waiting.identity;x.foreground(proof);x.frameStatus="not_sampled";
                 rec.put(x);pauseMs(1500);continue;
             }
-            cooldown.erase(blocked);
         }
-        sfas_frame_batch batch{};
-        st = sfas_frames_poll(fs.get(), allow.data(), allow.size(), &batch);
-        if (st != SFAS_F_OK || !c.games.count(batch.pkg)) {
-            waiting.state="waiting";waiting.pkg=focus;
-            waiting.frameStatus=waiting.reason=sfas_frames_reason(st);
-            if(st==SFAS_F_OVERLAY)waiting.controlGate="overlay";
-            waitEvent(waiting);pauseMs(sfas_frames_delay_ms(fs.get()));continue;
+        if(st!=SFAS_F_OK||!c.games.count(batch.pkg)){
+            waiting.state="waiting";waiting.reason=overlay?"foreground_overlay":sfas_frames_reason(st);
+            waiting.frameStatus=overlay&&!proof.frame_readable?"modal_or_unknown_overlay":batch.n?"ok":sfas_frames_reason(st);
+            if(st==SFAS_F_OVERLAY&&overlay&&batch.n){
+                waiting.state="observe";waiting.phase="observation";
+                waiting.avg=batch.rolling_fps;waiting.low=batch.window_n>=100?batch.low1_fps:NAN;
+                waiting.frames=batch.window_n;
+                if(shownOverlay!=waiting.pkg){
+                    rec.event("observe_ready",waiting,"read_only_present; control_withheld");
+                    shownOverlay=waiting.pkg;rec.put(waiting,true);
+                }
+            }
+            waitEvent(waiting);
+            pauseMs(proof.frame_readable?sfas_frames_delay_ms(fs.get()):1500);
+            continue;
         }
         cueBudget.foreground(batch.pkg);
         Session s(home,text,boot,c.games.at(batch.pkg),c.mode=="control",c.replay,rec,ledger,fs.get());

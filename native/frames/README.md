@@ -9,3 +9,15 @@
 - `fps` 仅本批新间隔平均；`rolling_fps` / `low1_fps` 使用同一个最多 512 区间滚动窗口，`low1_fps` 至少 100 区间。主控调校仍自己的 >=6 s 和 >=300 真实间隔窗口。SF 时间不是对真实输入响应或画面内容的证明。
 
 C11，可 `make test` 或在工程顶层跑 CTest。真实但脱敏的 PLK110 窗口和 SF 回放 `tests/coloros/` 仅离线，不硬编码进产品逻辑。实际前台快照与真正接管的测试状态分开记录。
+
+## Preview 7: waiting-stage acquisition
+
+`sfas_frames_acquire` is used before an active session. Cold reads do a full
+leading window check; overlapping polls can reuse only the frame anchor.
+Every admitted batch gets the full post-read window check. A visibility scope
+change rejects the transition reply before it can seed an anchor. Only `OK`
+from the clear scope may enter the existing strict session; `OVERLAY` is
+diagnostics only. On cold entry, denied, unreadable overlay and deferred
+clear paths do not query SurfaceFlinger; on a cold source failure the leading window proof is
+only a diagnostic and no batch is returned. See `acquire_test` for the
+PLK110 capture replay and exact query order.
