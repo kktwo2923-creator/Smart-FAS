@@ -1,4 +1,5 @@
 #include "session_cue.hpp"
+#include "foreground_retry.hpp"
 using namespace sf;
 namespace {
 const Str home = "/data/adb/ktwo_smartfas";
@@ -28,7 +29,7 @@ int run() {
     SysIo io;
     Ledger ledger(io,home+"/owned",boot);
     Snap idle;
-    rec.event("service_started",idle,"v0.7.0-preview7");
+    rec.event("service_started",idle,"v0.8.0-preview8");
     const bool hasJournal=access(ledger.path.c_str(),F_OK)==0;
     if(!ledger.recover()){
         idle.state="blocked";idle.reason=ledger.error;
@@ -39,8 +40,7 @@ int run() {
     }
     if(hasJournal)rec.event("recovery",idle,"completed_or_old_record_discarded");
     std::unique_ptr<sfas_frames, decltype(&sfas_frames_free)> fs(sfas_frames_new(), sfas_frames_free);
-    std::unique_ptr<sfas_frames, decltype(&sfas_frames_free)> preview(sfas_frames_new(),sfas_frames_free);
-    if(!fs||!preview)return 4;
+    if(!fs)return 4;
     Str shownOverlay;
     IdentitySampler identities;
     Str prev="!initial!";
@@ -137,7 +137,7 @@ int run() {
         waitKey.clear();
         bool ok=s.prepare();
         if(ok&&s.active&&c.cue&&!uidChecked){uidChecked=true;uiUid=systemUiUid();}
-        const char*one = s.g.pkg.c_str();
+        sfas_session_poll endProof{SFAS_F_UNKNOWN,0};
         while (ok && !quit) {
             ok=s.step(batch);
             if(!ok)break;
@@ -155,9 +155,11 @@ int run() {
             pauseMs(sfas_frames_delay_ms(fs.get()));
             if (quit)break;
             s.s.identity=identities.sample(allow,bootNs());
-            st=sfas_frames_poll(fs.get(),&one,1,&batch);
+            const auto poll=sfas_frames_poll_session(fs.get(),s.g.pkg.c_str(),&batch);
+            st=poll.status;
             s.s.frameStatus=sfas_frames_reason(st);
             if(st!=SFAS_F_OK){
+                endProof=poll;
                 s.fail(sfas_frames_reason(st));
                 break;
             }
@@ -183,11 +185,18 @@ int run() {
         s.s.grade="none";
         if (s.s.reason.empty())s.s.reason = quit ? "stopped" : "session_ended";
         s.s.limits = "[]";
+        // A missing layer has no exit proof. Ask WMS only after restoring
+        // ownership so a stalled diagnostic never delays releasing bounds.
+        const bool leftAfterMissingLayer=!quit&&endProof.status==SFAS_F_LAYER&&sfas_frames_confirm_exit(s.g.pkg.c_str());
+        const auto quiet=foregroundRetryNs(s.s.reason,endProof,leftAfterMissingLayer);
+        if(!quiet){
+            cueBudget.foreground("");
+            identities.reset();rec.resetIdentity();
+            s.s.identity={};s.s.foregroundRecognized=false;s.s.controlGate="unconfirmed";
+        }
         rec.put(s.s, true);
         needReset = true;
-        const int quiet=(s.s.reason=="regular_cadence_below_target" || s.s.reason=="floor_benefit_unproven" ||
-            s.s.reason=="baseline_fail" || s.s.reason=="budget" || s.s.reason=="target_not_confirmed")?60:6;
-        cooldown[s.g.pkg]={mono()+quiet*S,s.s};
+        if(quiet)cooldown[s.g.pkg]={mono()+quiet,s.s};
     }
     rec.resetIdentity();idle.state="stopped";idle.reason="session_closed";
     rec.event("service_stopped",idle);

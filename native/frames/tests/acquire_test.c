@@ -6,6 +6,7 @@
 
 static const char *display_dump,*visible_dump,*list_dump,*latency_dump;
 static const char *after_display,*after_visible;
+static int64_t display_completion_delay;
 static unsigned trace[8];
 static int64_t clock_ns=1891000000LL;
 static unsigned query_n,display_n;
@@ -16,6 +17,7 @@ static int run(const char *service,const char *option,const char *arg,char *buf,
     const char *text=NULL;
     if(!strcmp(service,"window")&&!strcmp(option,"displays")){
         trace[at]=1;++display_n;text=query_n>2&&after_display?after_display:display_dump;
+        clock_ns+=display_completion_delay;
     }else if(!strcmp(service,"window")&&!strcmp(option,"visible")){
         trace[at]=2;text=query_n>2&&after_visible?after_visible:visible_dump;
     }else if(!strcmp(service,"SurfaceFlinger")&&!strcmp(option,"--list")){
@@ -133,6 +135,60 @@ int main(int argc,char **argv){
     /* Short-circuit on a failed post-check even when --latency succeeded. */
     visible_dump=NULL;
     assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_IO&&empty(&batch)&&!*fg.pkg&&query_n==4);
+
+    /* Fast reentry uses live exit evidence from the strict polling path.
+     * Reset the clock and reestablish the same captured clear anchor per case. */
+    const char *variants[]={foreign,foreign,d,d,NULL,foreign};
+    const char *layer_cases[]={l,"No eligible game layer\n","No eligible game layer\n",NULL,l,l};
+    const sfas_fstatus wanted[]={SFAS_F_DENIED,SFAS_F_LAYER,SFAS_F_LAYER,SFAS_F_IO,SFAS_F_IO,SFAS_F_IO};
+    const unsigned commands[]={3,1,1,1,3,3};
+    for(size_t i=0;i<sizeof(wanted)/sizeof(*wanted);++i){
+        sfas_frames_reset(s);clock_ns=1891000000LL;
+        list_dump=l;visible_dump=clear;display_dump=d;latency_dump=a;
+        assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_WARMUP&&empty(&batch));
+        list_dump=layer_cases[i];display_dump=variants[i];latency_dump=b;
+        clock_ns=2150000000LL;query_n=0;
+        display_completion_delay=i==5?421*MS:0;
+        const sfas_session_poll result=sfas_frames_poll_session(s,allow_game[0],&batch);
+        assert(result.status==wanted[i]&&result.left_app==(i==0)&&empty(&batch)&&query_n==commands[i]);
+        display_completion_delay=0;
+        if(result.status==SFAS_F_LAYER){
+            /* Main calls this only after restoring the ledger. No WMS read
+             * was issued while the old limits could still be held. */
+            query_n=0;
+            assert(sfas_frames_confirm_exit(allow_game[0])==(i==1)&&query_n==1);
+        }
+        /* After a foreign foreground the game's old ring is not reusable. */
+        if(i<2){
+            display_dump=d;list_dump=l;
+            assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_WARMUP&&empty(&batch)&&query_n==6);
+            latency_dump=next_ring;clock_ns+=6060606;
+            assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_OK&&batch.n==1&&query_n==4);
+        }
+    }
+    /* Locked display and a still-visible game never prove an app change. */
+    char locked[4096];strcpy(locked,d);char *keyguard=strstr(locked,"isKeyguardShowing=false");assert(keyguard);
+    memcpy(keyguard+strlen("isKeyguardShowing="),"true ",5);
+    sfas_frames_reset(s);clock_ns=1891000000LL;
+    list_dump=l;display_dump=d;latency_dump=a;
+    assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_WARMUP);
+    display_dump=locked;query_n=0;
+    sfas_session_poll locked_result=sfas_frames_poll_session(s,allow_game[0],&batch);
+    assert(locked_result.status==SFAS_F_UNKNOWN&&!locked_result.left_app&&empty(&batch));
+    query_n=0;assert(!sfas_frames_confirm_exit(allow_game[0])&&query_n==1);
+    display_dump=foreign;display_completion_delay=161*MS;
+    query_n=0;assert(!sfas_frames_confirm_exit(allow_game[0])&&query_n==1);
+    display_completion_delay=0;
+    for(size_t i=0;i<2;++i){
+        sfas_frames_reset(s);clock_ns=1891000000LL;
+        display_dump=d;visible_dump=clear;latency_dump=a;
+        assert(acquire(s,&batch,&fg,NULL,0)==SFAS_F_WARMUP);
+        visible_dump=i?v:clear;query_n=0; /* same ring, or a real overlay */
+        const sfas_session_poll result=sfas_frames_poll_session(s,allow_game[0],&batch);
+        assert(result.status==(i?SFAS_F_OVERLAY:SFAS_F_STALE)&&!result.left_app&&empty(&batch)&&query_n==4);
+    }
+    puts("PASS confirmed foreign foreground (with and without old layer), deadlines, lock, and fresh reentry");
+
 #endif
     sfas_frames_free(s);free(d);free(v);free(l);free(a);free(b);return 0;
 }

@@ -238,10 +238,13 @@ static int run(const char *service,const char *option,const char *arg,char *buf,
 #else
 #include "sfas_dump.inc"
 #endif
-static sfas_fstatus guard(char *buf,const char *const *allow,size_t n,focus *f,int64_t end,sfas_foreground *out){
+static sfas_fstatus read_display(char *buf,const char *const *allow,size_t n,focus *f,int64_t end){
     if(!allow||!n)return SFAS_F_DENIED;
     if(!run("window","displays",NULL,buf,CAP,end))return SFAS_F_IO;
-    sfas_fstatus r=display(buf,allow,n,f);if(r!=SFAS_F_OK)return r;
+    return display(buf,allow,n,f);
+}
+static sfas_fstatus guard(char *buf,const char *const *allow,size_t n,focus *f,int64_t end,sfas_foreground *out){
+    sfas_fstatus r=read_display(buf,allow,n,f,end);if(r!=SFAS_F_OK)return r;
     if(out)strcpy(out->pkg,f->pkg);
     if(!run("window","visible",NULL,buf,CAP,end))return SFAS_F_IO;
     const enum visibility vis=visible_grade(buf,f,0);
@@ -287,7 +290,9 @@ sfas_fstatus sfas_frames_cue_guard(sfas_frames *s,const char *pkg,unsigned syste
 }
 enum frame_mode { FRAME_STRICT, FRAME_OBSERVE, FRAME_ACQUIRE };
 static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out,
-                                sfas_foreground *fg,enum frame_mode mode,const char *const *defer,size_t ndefer){
+                                sfas_foreground *fg,enum frame_mode mode,const char *const *defer,size_t ndefer,
+                                int *left_app){
+    if(left_app)*left_app=0;
     if(fg)memset(fg,0,sizeof(*fg));
     if(!out){sfas_frames_reset(s);return SFAS_F_UNKNOWN;}memset(out,0,sizeof(*out));if(!s)return SFAS_F_UNKNOWN;
     sfas_foreground proof={0};int keep=0,leading_scope=-1;
@@ -329,6 +334,11 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
      * failure for diagnostics. There is no fallback to the old snapshot. */
     memset(&proof,0,sizeof(proof));
     r=guard(buf,allow,n,&b,end,&proof);
+    if(r==SFAS_F_DENIED&&left_app){
+        now=mono();
+        if(now>0&&now<=end&&*b.pkg)*left_app=1;
+        else r=SFAS_F_IO;
+    }
     if(*proof.pkg&&(!same_win(&a,&b)||strcmp(a.act,b.act))){r=SFAS_F_UNKNOWN;goto done;}
     if(fg&&(!acquire||r==SFAS_F_OK||r==SFAS_F_OVERLAY))*fg=proof;
     if(r!=SFAS_F_OK&&!(mode!=FRAME_STRICT&&r==SFAS_F_OVERLAY&&proof.frame_readable))goto done;
@@ -350,14 +360,28 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
     return r;
 }
 sfas_fstatus sfas_frames_poll(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out){
-    return poll_frames(s,allow,n,out,NULL,FRAME_STRICT,NULL,0);
+    return poll_frames(s,allow,n,out,NULL,FRAME_STRICT,NULL,0,NULL);
+}
+sfas_session_poll sfas_frames_poll_session(sfas_frames *s,const char *pkg,sfas_frame_batch *out){
+    sfas_session_poll result={0};
+    const char *allow[]={pkg};
+    result.status=poll_frames(s,allow,pkg&&*pkg?1:0,out,NULL,FRAME_STRICT,NULL,0,&result.left_app);
+    return result;
+}
+int sfas_frames_confirm_exit(const char *pkg){
+    if(!pkg||!*pkg)return 0;
+    char *buf=malloc(CAP);if(!buf)return 0;
+    const char *allow[]={pkg};focus f={0};int64_t now=mono(),until=now+160*MS;
+    const int different=now>0&&read_display(buf,allow,1,&f,until)==SFAS_F_DENIED&&*f.pkg;
+    now=mono();free(buf);
+    return different&&now>0&&now<=until;
 }
 sfas_fstatus sfas_frames_observe(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out,sfas_foreground *fg){
-    return poll_frames(s,allow,n,out,fg,FRAME_OBSERVE,NULL,0);
+    return poll_frames(s,allow,n,out,fg,FRAME_OBSERVE,NULL,0,NULL);
 }
 sfas_fstatus sfas_frames_acquire(sfas_frames *s,const char *const *allow,size_t n,
                                 const char *const *defer,size_t ndefer,sfas_frame_batch *out,sfas_foreground *fg){
-    return poll_frames(s,allow,n,out,fg,FRAME_ACQUIRE,defer,ndefer);
+    return poll_frames(s,allow,n,out,fg,FRAME_ACQUIRE,defer,ndefer,NULL);
 }
 const char *sfas_frames_reason(sfas_fstatus r){
     static const char *const v[]={"ok","not_allowlisted","foreground_unproven","layer_unproven","warmup","no_fresh_frames","ring_discontinuity","system_read_failed","foreground_overlay","retry_backoff"};

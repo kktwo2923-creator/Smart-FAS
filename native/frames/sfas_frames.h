@@ -55,6 +55,17 @@ void sfas_frames_rearm(sfas_frames *s); /* strict poll resets history after the 
  * refresh rate, per-second FPS, or a stale sample as a frame interval. */
 sfas_fstatus sfas_frames_poll(sfas_frames *s, const char *const *allow,
                               size_t count, sfas_frame_batch *batch);
+/* Same strict sampling as poll(), but distinguish a fresh, structurally
+ * verified change to another app during the post-SF foreground check.
+ * A timeout, missing layer or stale frame is not exit proof. */
+typedef struct {
+    sfas_fstatus status;
+    int left_app; /* fresh, valid other-package display; no package disclosed */
+} sfas_session_poll;
+sfas_session_poll sfas_frames_poll_session(sfas_frames *s,const char *pkg,sfas_frame_batch *batch);
+/* A single bounded display-only read after ownership recovery, for a
+ * missing-layer exit. Reports no package, and never authorizes sampling. */
+int sfas_frames_confirm_exit(const char *pkg);
 /* Separate collector for read-only diagnostics. OVERLAY with a nonempty
  * batch is observation evidence ONLY. Never pass it to an active Session.
  * Delay is 100ms for >=100Hz serving short history, else 200ms. */

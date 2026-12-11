@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Smart FAS Preview 7 ARM64 module and corresponding source."""
+"""Package Smart FAS Preview 8 ARM64 module and corresponding source."""
 import argparse, hashlib, json, struct, zipfile
 from pathlib import Path
 
@@ -20,7 +20,7 @@ assert all(p[0] != 3 for p in ph) and all(p[7] >= 16384 for p in ph if p[0] == 1
 assert len(dex) < 65536 and dex[:8] == b'dex\n039\0' and b'Lsmartfas/notify/RootToast;' in dex
 assert struct.unpack_from('<I', dex, 32)[0] == len(dex)
 assert dex[12:32] == hashlib.sha1(dex[32:]).digest()
-version = '0.7.0-preview7'
+version = '0.8.0-preview8'
 name, source = f'SmartFAS-{version}-arm64.zip', f'SmartFAS-{version}-source.zip'
 module = {p.relative_to(root/'module').as_posix(): p.read_bytes() for p in (root/'module').rglob('*') if p.is_file()}
 module['bin/smartfas'], module['bin/fas-toast.dex'] = b, dex

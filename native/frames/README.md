@@ -21,3 +21,14 @@ diagnostics only. On cold entry, denied, unreadable overlay and deferred
 clear paths do not query SurfaceFlinger; on a cold source failure the leading window proof is
 only a diagnostic and no batch is returned. See `acquire_test` for the
 PLK110 capture replay and exact query order.
+
+## Preview 8: session exit evidence
+
+`sfas_frames_poll_session()` uses the same strict collector. It reports a
+separate `left_app` bit only when the current display passes the parser and
+shows a different package, within the poll deadline; the other package
+is not returned. If the old layer has vanished, the strict collector
+returns immediately. The daemon can classify it with one bounded display
+read only after ownership recovery. Transport failures do not trigger it. None of these results is a frame batch or a tuning permit. Only
+after ownership recovery may the daemon omit its same-package retry delay.
+See `acquire_test` and `foreground_retry_test`.
