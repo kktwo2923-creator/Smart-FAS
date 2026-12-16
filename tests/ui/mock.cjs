@@ -8,7 +8,12 @@ function page(t,kind='modern',games=[]){
   t.after(()=>w.close());const calls=[],cfg={mode:'off',replay:false,games};
   const mock={status:{state:'not_started'},logs:{available:false,events:[]}};
   function run(cmd){assert.ok(cmd.startsWith(bin+' '));const s=cmd.slice(bin.length+1);calls.push(s);
-    const [op,p,a,l,objective]=s.split(' ');let v=cfg;
+    const [op,p,a,l,objective,bits]=s.split(' ');let v=cfg;
+    if(op==='set'&&bits!==undefined){
+      assert.equal(cfg.enhanced_api,1);
+      const g=cfg.games.find(g=>g.pkg===p);
+      if(g)g.features=Number(bits);else cfg.games.push({pkg:p,features:Number(bits)});
+    }
     if(op==='mode')cfg.mode=p;else if(op==='replay')cfg.replay=p==='1';
     else if(op==='cue')cfg.cue=p==='1';else if(op==='logs')v=mock.logs;
     else if(op==='set'){const g=cfg.games.find(g=>g.pkg===p);if(g)Object.assign(g,{target:+a,low:+l,objective:objective??g.objective});else cfg.games.push({pkg:p,target:+a,low:+l,objective:objective??'power'});}
@@ -196,4 +201,37 @@ test('P6：非游戏或守护过期仍能明确区分上一局的历史',async t
  await click('connect');await click('statusTab');assert.match($('identityProof').textContent,/不是白名单/);assert.equal($('lastGameSummary').textContent,'com.test.game');assert.match($('lastGameDetails').textContent,/未记录到差异读回/);assert.match($('lastGameDetails').textContent,/未采帧/);
  mock.status.service_alive=false;mock.status.last_game.applied_seen=true;await click('refresh');assert.equal($('identityProof').textContent,'未报告');assert.match($('lastGameDetails').textContent,/有差异读回/);assert.equal($('effective').textContent,'未运行');
  mock.status.last_game.pkg='com.other.private';await click('refresh');assert.equal($('lastGameDetails').textContent,'');
+});
+
+test('P9：旧版禁用新开关，新版单次写入并保留游戏特性',async t=>{
+  const {$,click,cfg,calls,submit}=page(t);await click('connect');
+  assert.ok($('featureAssist').disabled&&$('featureQueue').disabled);
+  cfg.enhanced_api=1;await click('connect');
+  assert.ok(!$('featureAssist').disabled&&$('featureGear').disabled);
+  await click('featureAssist');await click('featureGear');await click('featureQueue');
+  await submit('com.test.game','165','5');assert.equal(calls.at(-1),'set com.test.game 165 5 power 7');
+  assert.match($('games').textContent,/自动换挡/);$('games').querySelector('button').click();
+  assert.ok($('featureGear').checked&&$('featureQueue').checked);
+  await click('featureAssist');assert.ok($('featureGear').disabled&&!$('featureGear').checked);
+  await submit('com.test.game','120','60');assert.equal(calls.at(-1),'set com.test.game 120 60 power 4');
+});
+test('P9：未握手、畸形位图与读回不符的配置拒绝',async t=>{
+  const {w,click,cfg,calls,mock}=page(t);const api=w.SmartFAS;
+  const set=x=>api.read('set','com.game',120,60,'power',x);
+  await assert.rejects(()=>set(7));cfg.enhanced_api=1;await click('connect');
+  for(const v of [2,6,-1,9,'7',3.5,NaN,'7;id'])await assert.rejects(()=>set(v));
+  assert.deepEqual(calls,['config','status']);
+  mock.override={errno:0,stdout:JSON.stringify({...cfg,games:[{pkg:'com.game',target:120,low:60,features:0}]})};
+  await assert.rejects(()=>set(7),/回执/);
+  mock.override={errno:0,stdout:JSON.stringify({...cfg,games:[{pkg:'com.game',target:120,low:60,features:6}]})};
+  await assert.rejects(()=>api.read('config'));
+});
+test('P9：提交与呈现分列、不把暂无数据当零、清除过期增强读数',async t=>{
+  const {$,click,mock,cfg}=page(t);cfg.enhanced_api=1;
+  mock.status={state:'tuning',service_alive:true,status_age_ms:40,control_gate:'clear',features:7,requested_fps:165,effective_fps:60,gear_changes:1,main_policy:'policy6',pid_output:-.32,queue_state:'ready',submit_fps:68,submit_match:false,avg_fps:58};
+  await click('connect');await click('statusTab');const facts=()=>$('enhancedFacts').textContent;
+  assert.match(facts(),/policy6/);assert.match(facts(),/-0.32/);assert.match(facts(),/68/);assert.equal($('mean').textContent,'58');
+  Object.assign(mock.status,{pid_output:null,submit_fps:null,submit_match:null,queue_state:'unsupported'});
+  await click('refresh');assert.match(facts(),/不支持/);assert.doesNotMatch(facts(),/-0.32|68/);
+  mock.status.state='released';await click('refresh');assert.equal(facts(),'');
 });

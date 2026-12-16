@@ -5,6 +5,7 @@ nav[aria-label] button{padding-inline:4px}
 .check-row{display:flex;align-items:center;gap:10px;min-height:48px;cursor:pointer}
 .check-row input{flex:none;width:1.3rem;height:1.3rem;min-height:0;margin:0;padding:0;accent-color:var(--accent)}
 .runtime-summary{margin-top:12px;padding:12px;border-radius:10px;background:var(--soft)}
+.features{border:1px solid var(--line);border-radius:10px;margin:12px 0 0;padding:8px 10px}.features legend{font-weight:650;padding:0 4px}.features .check-row{min-height:42px}.features small{display:block;font-weight:400}.features details,.status-help{margin-top:8px}.features summary,.status-help summary{cursor:pointer;font-weight:600;padding:5px 0}.enhanced-facts{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 .runtime-summary p{margin:8px 0 0}
 dl.live-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));margin:0;gap:8px 12px}
 .live-facts dt{font-size:.85rem}

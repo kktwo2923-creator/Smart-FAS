@@ -31,7 +31,7 @@ inline bool asciiNum(const Str &s){
 }
 inline bool eventKind(const Str &s){
     const char *const names[]={"service_started","service_stopped","mode_changed","waiting","session_begin","observe_ready",
-       "cpu_applied","window","holding","cue","session_end","recovery","game_identity","frame_wait"};
+       "cpu_applied","window","holding","cue","session_end","recovery","game_identity","frame_wait","assist","gear"};
     for(auto n:names)if(s==n)return true;
     return false;
 }

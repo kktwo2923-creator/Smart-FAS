@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Smart FAS Preview 8 ARM64 module and corresponding source."""
+"""Package Smart FAS Preview 9 ARM64 module and corresponding source."""
 import argparse, hashlib, json, struct, zipfile
 from pathlib import Path
 
@@ -20,19 +20,21 @@ assert all(p[0] != 3 for p in ph) and all(p[7] >= 16384 for p in ph if p[0] == 1
 assert len(dex) < 65536 and dex[:8] == b'dex\n039\0' and b'Lsmartfas/notify/RootToast;' in dex
 assert struct.unpack_from('<I', dex, 32)[0] == len(dex)
 assert dex[12:32] == hashlib.sha1(dex[32:]).digest()
-version = '0.8.0-preview8'
+version = '0.9.0-preview9'
 name, source = f'SmartFAS-{version}-arm64.zip', f'SmartFAS-{version}-source.zip'
 module = {p.relative_to(root/'module').as_posix(): p.read_bytes() for p in (root/'module').rglob('*') if p.is_file()}
 module['bin/smartfas'], module['bin/fas-toast.dex'] = b, dex
 assert not {'sepolicy.rule', 'system.prop', 'post-fs-data.sh', 'action.sh'} & module.keys()
-assert f'\nversion={version}\n'.encode() in module['module.prop']
+assert f'\nversion={version}\nversionCode=1009\n'.encode() in module['module.prop']
+assert all(x in b for x in (version.encode(),b'gear_changes',b'prime_policy',b'submit_fps',b'pid_output',b'hold_fps_lost'))
+assert all(x in module['webroot/index.html'] for x in (b'featureAssist',b'featureGear',b'featureQueue'))
 assert b'\nid=ktwo_smartfas\n' in b'\n'+module['module.prop']
 assert {'module.prop', 'service.sh', 'uninstall.sh', 'customize.sh', 'webroot/index.html', 'webroot/style.css', 'webroot/app.js', 'webroot/bridge.js', 'NOTICE.txt', 'LICENSE'} <= module.keys()
 sha = lambda data: hashlib.sha256(data).hexdigest()
 def put(target, files):
     with zipfile.ZipFile(target, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for filename, content in sorted(files.items()):
-            i = zipfile.ZipInfo(filename, (2026,12,10,0,0,0))
+            i = zipfile.ZipInfo(filename, (2026,12,16,0,0,0))
             i.create_system = 3
             mode = 0o444 if filename == 'bin/fas-toast.dex' else 0o755 if filename.endswith('.sh') or filename in ('bin/smartfas','tools/package.py') else 0o644
             i.external_attr = (0o100000|mode)<<16

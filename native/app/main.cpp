@@ -29,7 +29,7 @@ int run() {
     SysIo io;
     Ledger ledger(io,home+"/owned",boot);
     Snap idle;
-    rec.event("service_started",idle,"v0.8.0-preview8");
+    rec.event("service_started",idle,"v0.9.0-preview9");
     const bool hasJournal=access(ledger.path.c_str(),F_OK)==0;
     if(!ledger.recover()){
         idle.state="blocked";idle.reason=ledger.error;
@@ -144,15 +144,26 @@ int run() {
             if(s.firstChange){
                 s.firstChange=false;
                 if(c.cue&&cueBudget.take(s.g.pkg,bootNs())){
+                    s.pauseAssist();
                     bool resumed=false;
                     if(!sendCue(s,uiUid,batch,resumed))break;
-                    if(resumed)continue;
+                    if(resumed){
+                        if(s.g.features){
+                            identities.reset();
+                            s.s.identity=identities.sample(allow,bootNs());
+                        }
+                        continue;
+                    }
                 }else if(c.cue){
                     s.s.cue="none";
                     rec.event("cue",s.s,"duplicate_or_rate_limited");
                 }
             }
-            pauseMs(sfas_frames_delay_ms(fs.get()));
+            if(s.loop.control.inPulse()){
+                const auto left=s.loop.control.until-mono();
+                if(left>0)usleep(useconds_t(std::min<int64_t>(left/1000,65000)));
+                if(!quit && mono()>=s.loop.control.until && !s.unwindDynamic())break;
+            }else pauseMs(sfas_frames_delay_ms(fs.get()));
             if (quit)break;
             s.s.identity=identities.sample(allow,bootNs());
             const auto poll=sfas_frames_poll_session(fs.get(),s.g.pkg.c_str(),&batch);
@@ -164,6 +175,7 @@ int run() {
                 break;
             }
         }
+        s.loop.queue.close(s.s.assist,"off");s.s.assist={};
         s.clearApplied();s.invalidateEnergy();
         s.s.state="released";s.s.limits="[]";s.s.grade="none";
         if(s.s.reason.empty())s.s.reason=quit?"stopped":"session_ended";
@@ -237,7 +249,7 @@ int watch(const Str&pkg, int seconds) {
     return 0;
 }
 void usage() {
-    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | cue-check | run | recover");
+    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency [0|1|3|4|5|7]] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | cue-check | run | recover");
 }
 }
 int main(int argc, char**argv) {
@@ -330,9 +342,9 @@ int main(int argc, char**argv) {
         puts(configJson(c).c_str());
         return 0;
     }
-    if (cmd=="set" && (argc==5||argc==6)) {
-        const Str objective=argc==6?argv[5]:"";
-        if (!updateProfile(c.games,argv[2],argv[3],argv[4],argc==6?&objective:nullptr))return 2;
+    if (cmd=="set" && argc>=5 && argc<=7) {
+        const Str objective=argc>=6?argv[5]:"",mask=argc==7?argv[6]:"";
+        if (!updateProfile(c.games,argv[2],argv[3],argv[4],argc>=6?&objective:nullptr,argc==7?&mask:nullptr))return 2;
     } else if (cmd == "del" && argc == 3) {
         if (!c.games.erase(argv[2]))return 2;
         if (c.games.empty())c.mode = "off";
@@ -353,7 +365,7 @@ int main(int argc, char**argv) {
     }
     Config check;
     auto data = encode(c);
-    if (!parseConfig(data, check) || !atomic(home + "/config", data)) {
+    if (!parseConfig(data, check) || !atomic(home + "/config", data) || read(home+"/config")!=trim(data)) {
         fputs("persist failed\n", stderr);
         return 1;
     }

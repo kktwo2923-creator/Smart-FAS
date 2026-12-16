@@ -13,6 +13,8 @@ function lock(){
   $('connect').disabled=busy||preview; $('refresh').disabled=busy||!opened||preview;
   $('refreshLogs').disabled=busy||!opened||preview; $('copyLogs').disabled=busy||!logText;
   $('saveGame').disabled=no||(full&&!editing); $('cancelEdit').disabled=busy;
+  for(const id of ['featureAssist','featureGear','featureQueue']) $(id).disabled=no||cfg.enhanced_api!==1;
+  $('featureGear').disabled=$('featureAssist').disabled||!$('featureAssist').checked;
   $('removeYes').disabled=no; $('removeNo').disabled=busy;
   $('saveMode').disabled=no||$('mode').value===cfg?.mode;
   $('saveReplay').disabled=no||$('replay').value===String(cfg?.replay);
@@ -43,7 +45,12 @@ Object.assign(maps.reason,{
   snapshot_stale:'运行快照已过期',status_stale:'运行快照已过期',stale_snapshot:'运行快照已过期',
   service_stopped:'守护进程已停止',session_ended:'本轮会话结束',stopped:'模块已停止',complete:'本轮调校完成'
 });
-maps.event={service_started:'守护已启动',service_stopped:'守护已停止',mode_changed:'调校模式变更',waiting:'等待运行条件',session_begin:'游戏会话开始',observe_ready:'已进入观察',cpu_applied:'CPU 频限读回确认',window:'帧窗记录',holding:'进入保持阶段',cue:'系统轻提示结果',session_end:'游戏会话结束',recovery:'频限恢复检查'};
+maps.event={service_started:'守护已启动',service_stopped:'守护已停止',mode_changed:'调校模式变更',waiting:'等待运行条件',session_begin:'游戏会话开始',observe_ready:'已进入观察',cpu_applied:'CPU 频限读回确认',window:'帧窗记录',holding:'进入保持阶段',cue:'系统轻提示结果',session_end:'游戏会话结束',recovery:'频限恢复检查',assist:'动态调频辅助',gear:'自动帧率换挡'};
+Object.assign(maps.phase,{adaptive:'动态调频'});
+Object.assign(maps.reason,{assist_evidence_lost:'动态调频证据中断',adaptive_unavailable:'自动换挡不可用'});
+const assistLabels={off:'关闭',observe:'仅观察',replay:'固定回放 · 原搜索',learning:'采集基线',steady:'保持',ease:'下调一档上限',boost:'解除自设上限',rescue:'超大核短时救火',recover:'归还原频限',waiting:'等待有效样本'};
+const queueLabels={off:'关闭',waiting:'等待',attached:'已附着',ready:'就绪',stale:'已过期',denied:'被拒绝',unsupported:'不支持',identity_lost:'身份丢失',missing_symbol:'缺少符号',unavailable:'不可用',invalid:'无效',read_error:'读取失败'};
+const featureNames={1:'动态调频',2:'自动换挡',4:'提交帧观测'};
 maps.cue={none:'未触发',pending:'等待首次调频核验',posted:'已发送',unavailable:'无法发送系统提示',off:'已关闭'};
 maps.pacing={unknown:'—',stable:'达标',isolated_tail:'慢帧集中在一段',mixed_tail:'慢帧分散',persistent_late:'持续欠帧或反复慢帧',regular_below_target:'规则低节奏（原因未知）',pacing_shift:'窗内节奏改变'};
 maps.response={none:'尚未试升',testing:'正在单簇对照',reproduced:'两次试升均出现帧率改善',not_reproduced:'未复现改善',driver_unconfirmed:'本窗缺目标域报频，不作判断',interrupted:'试验被中断，未作结论'};
@@ -51,6 +58,8 @@ const val=v=>typeof v==='string'&&v.length?v.slice(0,280):'—';
 const localized=(group,v)=>typeof v==='string'&&Object.prototype.hasOwnProperty.call(maps[group],v)?maps[group][v]:val(v);
 const number=(v,d=0)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&(d||Number.isSafeInteger(v))?String(d?Number(v.toFixed(d)):v):'—';
 const objectiveLabel={power:'最低功耗',efficiency:'能效优先'};
+const signed=v=>typeof v==='number'&&Number.isFinite(v)&&v>=-1&&v<=1?String(Number(v.toFixed(3))):'—';
+const featureText=v=>Number.isSafeInteger(v)&&v>=0&&v<=7?[1,2,4].filter(bit=>v&bit).map(bit=>featureNames[bit]).join('、')||'关闭':'—';
 Object.assign(maps.grade,{efficiency_compared:'每帧能量改善已复现'});
 maps.energy={none:'—',not_replay:'普通对局，不参与排名',observe_only:'仅观察，不试档',no_comparable_pair:'没有同组的另一合格候选',power_first:'最低功耗候选胜出',efficiency_win:'两轮均减少每帧能量且通过功耗护栏',power_guard:'能效档超功耗护栏，保留低功耗参考',noise_tie:'差异未超噪声或未复现',energy_not_verified:'当前没有可用的复核结论'};
 maps.source={none:'—',battery_power_now:'电池 power_now',battery_current_voltage:'电池电流 × 电压',battery_current_voltage_calibrated_ma:'校准为 mA 的电池电流 × 电压'};
@@ -154,6 +163,16 @@ function showStatus(s,msg){
   const observed=typeof x.median_present_ms==='number'&&Number.isFinite(x.median_present_ms);
   facts.push(['呈现节奏',localized('pacing',x.pacing)],['帧间隔中位数（ms）',number(x.median_present_ms,2)],['慢帧分布',observed&&Number.isInteger(x.tail_quarters)&&x.tail_quarters>=0&&x.tail_quarters<=4?`${x.tail_quarters} / 4 段`:'—'],['单簇试升',localized('response',x.floor_response)],['最近试验域',Number.isSafeInteger(x.trial_policy)&&x.trial_policy>=0?'policy'+x.trial_policy:'—'],['试验 / 复现',number(x.floor_trials)+' / '+number(x.floor_reproduced)]);
   showRows('facts',facts);
+  const liveAssist=x.service_alive===true&&!staleStatus(x)&&['tuning','hold','observe'].includes(x.state)&&x.control_gate==='clear';
+  const features=liveAssist&&Number.isSafeInteger(x.features)?x.features:undefined;
+  showRows('enhancedFacts',features===undefined?[]:[
+    ['本局增强',featureText(features)],['动态调频',assistLabels[x.assist_action]||'—'],
+    ['设定均帧目标',number(x.requested_fps,2)],['当前调频目标',number(x.effective_fps,2)],
+    ['换挡次数',number(x.gear_changes)],['主簇策略',val(x.main_policy)],['主簇运行占比（%）',number(x.main_share_pct,2)],
+    ['超大核策略',val(x.prime_policy)],['PID 输出（-1..1）',signed(x.pid_output)],
+    ['救火次数',number(x.rescue_count)],['queueBuffer',queueLabels[x.queue_state]||val(x.queue_state)],
+    ['提交尝试 / 秒',number(x.submit_fps,2)],['提交与呈现速率接近',typeof x.submit_match==='boolean'?(x.submit_match?'是':'否'):'—']
+  ]);
   showEnergy(x);
   const list=$('policies');list.replaceChildren();const rows=Array.isArray(x.policy_limits_khz)?x.policy_limits_khz:[], events=Array.isArray(x.driver_events_by_policy)?x.driver_events_by_policy:[];
   for(let i=0;i<Math.min(256,Math.max(rows.length,events.length));i++){
@@ -215,7 +234,7 @@ async function copyLogs(){
   logsNote('无法自动复制，已选中日志文本。请长按或用键盘复制。');
 }
 function formNote(s,error=false){put('formNote',s);$('formNote').classList.toggle('error',error);}
-function clearEditor(){editing=null;$('pkg').readOnly=false;$('editor').reset();$('cancelEdit').hidden=true;put('formTitle','添加游戏');put('saveGame','添加游戏');for(const id of ['pkg','avg','low']) $(id).removeAttribute('aria-invalid');formNote('单位 FPS；两项目标均为整数。');}
+function clearEditor(){editing=null;$('pkg').readOnly=false;$('editor').reset();$('featureAssist').checked=false;$('featureGear').checked=false;$('featureQueue').checked=false;$('cancelEdit').hidden=true;put('formTitle','添加游戏');put('saveGame','添加游戏');for(const id of ['pkg','avg','low']) $(id).removeAttribute('aria-invalid');formNote('单位 FPS；两项目标均为整数。');}
 function closeDelete(){pending=null;$('removeBox').hidden=true;}
 function render(){
   const list=$('games');list.replaceChildren();put('count',(cfg?cfg.games.length:'—')+' / 32');
@@ -224,10 +243,13 @@ function render(){
   if(cfg){
     $('mode').value=cfg.mode;$('replay').value=String(cfg.replay);$('cue').checked=cfg.cue;
     for(const g of cfg.games){const item=el('li',''), text=el('div',''), actions=el('div','');item.className='game';actions.className='actions';text.append(el('b',g.pkg),el('small',`目标平均 ${g.target} FPS · 1% Low ${g.low} FPS`),el('small',`达标后 · ${objectiveLabel[g.objective]}`));
+      text.append(el('small',`增强 · ${featureText(g.features)}`));
       for(const action of ['修改','删除']){const b=el('button',action);b.type='button';b.setAttribute('aria-label',action+' '+g.pkg);actions.append(b);
         b.onclick=()=>{if(busy||!cfg)return;closeDelete();
           if(action==='删除'){pending=g.pkg;put('removeName','删除 '+g.pkg+'？');$('removeBox').hidden=false;$('removeNo').focus();}
-          else{clearEditor();editing=g.pkg;$('pkg').value=g.pkg;$('pkg').readOnly=true;$('avg').value=g.target;$('low').value=g.low;$('objective').value=g.objective;$('cancelEdit').hidden=false;put('formTitle','修改游戏设置');put('saveGame','保存修改');lock();$('avg').focus();}
+          else{clearEditor();editing=g.pkg;$('pkg').value=g.pkg;$('pkg').readOnly=true;$('avg').value=g.target;$('low').value=g.low;$('objective').value=g.objective;
+            $('featureAssist').checked=!!(g.features&1);$('featureGear').checked=!!(g.features&2);$('featureQueue').checked=!!(g.features&4);
+            $('cancelEdit').hidden=false;put('formTitle','修改游戏设置');put('saveGame','保存修改');lock();$('avg').focus();}
         };
       }item.append(text,actions);list.append(item);
     }
@@ -257,8 +279,13 @@ async function connect(){if(busy||preview)return;busy=true;opened=true;cfg=null;
 async function mutate(op,...args){if(busy||!cfg||preview)return;busy=true;lock();note('正在保存，请稍候…');
   const modeDraft=$('mode').value!==cfg.mode?$('mode').value:null;
   const replayDraft=$('replay').value!==String(cfg.replay)?$('replay').value:null;
+  const featureDraft=(
+    ($('featureAssist').checked?1:0)|($('featureGear').checked?2:0)|($('featureQueue').checked?4:0)
+  );
   const cueDraft=$('cue').checked!==cfg.cue?$('cue').checked:null;
-  try{cfg=await api.read(op,...args);if(op==='set'||(op==='del'&&editing===args[0]))clearEditor();closeDelete();render();
+  try{
+    if(op==='set' && cfg.enhanced_api===1) args=[args[0],args[1],args[2],args[3],featureDraft];
+    cfg=await api.read(op,...args);if(op==='set'||(op==='del'&&editing===args[0]))clearEditor();closeDelete();render();
     if(op!=='mode'&&modeDraft&&(modeDraft==='off'||cfg.games.length))$('mode').value=modeDraft;
     if(op!=='replay'&&replayDraft!==null)$('replay').value=replayDraft;
     if(op!=='cue'&&cueDraft!==null)$('cue').checked=cueDraft;
@@ -269,6 +296,8 @@ async function mutate(op,...args){if(busy||!cfg||preview)return;busy=true;lock()
 $('connect').onclick=connect;$('refresh').onclick=async()=>{if(busy||!opened||preview)return;busy=true;lock();showStatus(null,'正在核验并读取运行快照…');try{await status();}finally{busy=false;lock();}};
 $('refreshLogs').onclick=refreshLogs;$('copyLogs').onclick=copyLogs;
 $('mode').onchange=lock;$('replay').onchange=lock;$('cue').onchange=lock;
+$('featureAssist').onchange=()=>{if(!$('featureAssist').checked)$('featureGear').checked=false;lock();};
+$('featureGear').onchange=lock;$('featureQueue').onchange=lock;
 $('saveMode').onclick=()=>{if(cfg&&($('mode').value==='off'||cfg.games.length))mutate('mode',$('mode').value);};
 $('saveReplay').onclick=()=>{const v=$('replay').value;if(v==='0'||v==='1')mutate('replay',Number(v));};
 $('saveCue').onclick=()=>{if(cfg&&$('cue').checked!==cfg.cue)mutate('cue',$('cue').checked?1:0);};

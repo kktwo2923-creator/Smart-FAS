@@ -132,14 +132,19 @@ struct Profile {
     Str pkg;
     int target, low;
     Str objective = "power";
+    unsigned features=0;
 };
-inline bool updateProfile(std::map<Str,Profile> &games,const Str &p,const Str &a,const Str &l,const Str *objective) {
+constexpr unsigned Dynamic=1, AutoGear=2, QueueFrames=4;
+inline bool featureOK(const Str &s){return s.size()==1 && Str("013457").find(s[0])!=Str::npos;}
+inline bool updateProfile(std::map<Str,Profile> &games,const Str &p,const Str &a,const Str &l,const Str *objective,const Str *mask=nullptr) {
     auto aa=integer(a),ll=integer(l);
     auto i=games.find(p);
     if(!pkgok(p)||!digits(a)||!digits(l)||!aa||!ll||*aa<15||*aa>240||*ll<5||*ll>*aa||
        (i==games.end()&&games.size()>=32)||(objective&&!objectiveOK(*objective)))return false;
     Str pick=objective?*objective:i==games.end()?"power":i->second.objective;
-    games[p]={p,int(*aa),int(*ll),std::move(pick)};
+    if(mask&&!featureOK(*mask))return false;
+    unsigned bits=mask?unsigned((*mask)[0]-'0'):i==games.end()?0u:i->second.features;
+    games[p]={p,int(*aa),int(*ll),std::move(pick),bits};
     return true;
 }
 struct Config {
@@ -158,7 +163,7 @@ inline bool parseConfig(const Str&s, Config&out) {
         Lines f(line);
         Str k,a,b,c,extra;
         if (!(f>>k))continue;
-        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"))version=a[0]-'0';
+        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"||(a=="4"&&x.games.empty())))version=a[0]-'0';
         else if(k=="cue"&&!seenCue&&(f>>a)&&(a=="0"||a=="1")){x.cue=a=="1";seenCue=true;}
         else if (k == "mode" && !mode && (f >> a) && (a == "off" || a == "observe" || a == "control")) {
             x.mode = a;
@@ -176,11 +181,16 @@ inline bool parseConfig(const Str&s, Config&out) {
                 usesObjective=true;
                 objective=extra;
             }
-            x.games.emplace(a,Profile{a,int(*t),int(*lo),std::move(objective)});
+            unsigned bits=0;
+            if(version==4){
+                if(!(f>>extra)||!featureOK(extra))return false;
+                bits=unsigned(extra[0]-'0');
+            }
+            x.games.emplace(a,Profile{a,int(*t),int(*lo),std::move(objective),bits});
         } else return false;
         if(f>>extra)return false;
     }
-    if(!version||(usesObjective&&version<2)||(seenCue&&version!=3)||!mode||!r||
+    if(!version||(usesObjective&&version<2)||(seenCue&&version<3)||!mode||!r||
        (x.games.empty()&&x.mode!="off"))return false;
     out=std::move(x);
     return true;
@@ -188,22 +198,24 @@ inline bool parseConfig(const Str&s, Config&out) {
 inline Str encode(const Config &c) {
     bool hasPreference=false;
     for(const auto &[p,g]:c.games)hasPreference|=(g.objective!="power");
-    Str s=Str(!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
+    bool enhanced=std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.features!=0;});
+    Str s=Str(enhanced?"v 4\nmode ":!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
     if(!c.cue)s+="cue 0\n";
     for(const auto &[p,g]:c.games){
         s+="game "+p+" "+std::to_string(g.target)+" "+std::to_string(g.low);
-        if(g.objective!="power")s+=" "+g.objective;
+        if(enhanced||g.objective!="power")s+=" "+g.objective;
+        if(enhanced)s+=" "+std::to_string(g.features);
         s+='\n';
     }
     return s;
 }
 inline Str configJson(const Config&c) {
-    Str s="{\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
+    Str s="{\"enhanced_api\":1,\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
        ",\"cue\":"+(c.cue?"true":"false")+",\"games\":[";
     for (auto&[p, g] : c.games) {
         if (s.back() != '[')s += ',';
         s += "{\"pkg\":" + json(p) + ",\"target\":" + std::to_string(g.target) + ",\"low\":" + std::to_string(g.low) +
-             ",\"objective\":" + json(g.objective) + "}";
+             ",\"objective\":" + json(g.objective) + ",\"features\":"+std::to_string(g.features)+"}";
     }
     return s + "]}";
 }

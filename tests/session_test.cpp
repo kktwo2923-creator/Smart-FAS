@@ -18,6 +18,10 @@ extern "C" {
         static sfas_probe_policy pol[2] {};
         top.policy_count = 2;
         top.policies = pol;
+        static sfas_probe_cpu_info cpus[2]{};
+        cpus[0].cpu=0;cpus[1].cpu=6;
+        cpus[0].capacity.value=762;cpus[1].capacity.value=1024;
+        top.cpus=cpus;top.cpu_count=2;
         for (int i = 0; i < 2; i++) {
             auto&p = pol[i];
             p.id = ids[i];
@@ -38,6 +42,7 @@ extern "C" {
         const int idx=cpu==6?1:0;
         uint64_t stamp=uint64_t(latestFrame>0?latestFrame:mono());
         if(mode==6 && realKHz[idx]>1000000) stamp-=12*S;
+        if(mode==10 && idx==0)stamp-=2*S;
         *x = {100, stamp, realKHz[idx]};
         return SFAS_PROBE_OK;
     }
@@ -188,10 +193,12 @@ static void one(const Str&dir, int scenario) {
     printf("session=%d ticks=%d windows=%d last=%s state=%s grade=%s mW=%.1f\n", scenario, step, s.s.windows,
            s.s.reason.c_str(), s.s.state.c_str(), s.s.grade.c_str(), s.s.power);
 }
+#include "dynamic_session.inc"
 int main() {
     char d[] = "/tmp/sfas-sessions-XXXXXX";
     assert(mkdtemp(d));
     for(int i=0;i<14;i++)one(Str(d)+"/"+std::to_string(i),i);
+    for(int i=0;i<=15;i++)play(Str(d)+"/dynamic"+std::to_string(i),i);
     std::filesystem::remove_all(d);
-    puts("PASS 14 full session replays (not phone FPS/energy)");
+    puts("PASS 14 legacy + 15 dynamic + 1 paired default session replays (not phone FPS/energy)");
 }

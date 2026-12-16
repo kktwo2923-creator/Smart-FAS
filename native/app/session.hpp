@@ -7,6 +7,7 @@
 #include "live.hpp"
 #include "cue.hpp"
 #include "identity_evidence.hpp"
+#include "assist.hpp"
 #include <memory>
 namespace sf {
 constexpr int64_t S = 1000000000LL;
@@ -25,6 +26,7 @@ struct Snap {
     bool foregroundRecognized=false;
     Str controlGate="unconfirmed",frameStatus="not_sampled";
     AppEvidence identity;
+    adapt::Stats assist;
     void foreground(const sfas_foreground &f){
         foregroundRecognized=*f.pkg;
         pkg=f.pkg;
@@ -71,7 +73,7 @@ struct Snap {
                ","+identity.fields(bootNs())+",\"frame_status\":"+json(frameStatus)+
                ",\"foreground_recognized\":"+(foregroundRecognized?"true":"false")+",\"control_gate\":"+json(controlGate)+
                ",\"cue\":"+json(cue)+",\"session_id\":"+(id.empty()?"null":json(id))+
-               ",\"monotonic_ns\":"+std::to_string(mono())+"}";
+               ",\"monotonic_ns\":"+std::to_string(mono())+assist.pack()+"}";
     }
 };
 struct Recorder {
@@ -137,6 +139,7 @@ struct Session {
     Str dir, raw, boot, sysRoot = "/sys/devices/system/cpu/cpufreq";
     virtual ~Session() = default;
     Profile g;
+    adapt::Loop loop;
     bool active, replay;
     Recorder &r;
     Ledger &ledger;
@@ -175,9 +178,13 @@ struct Session {
         trialWindow=f.response==SFAS_RESPONSE_TESTING && (cand.phase==SFAS_FLOOR||cand.phase==SFAS_FLOOR_REPEAT);
     }
     Session(Str a, Str b, Str id, Profile p, bool act, bool re, Recorder&rec, Ledger&l, sfas_frames*f): dir(std::move(a)),
-        raw(std::move(b)), boot(std::move(id)), g(std::move(p)), active(act), replay(re), r(rec), ledger(l), frames(f) {
+        raw(std::move(b)), boot(std::move(id)), g(std::move(p)), loop(g), active(act), replay(re), r(rec), ledger(l), frames(f) {
         s.pkg=g.pkg;s.foregroundRecognized=true;s.controlGate="clear";
         s.objective=g.objective;
+        auto &a9=s.assist;
+        a9.features=g.features;a9.requested=a9.target=g.target;
+        if(g.features&Dynamic)a9.action=replay?"replay":act?"learning":"observe";
+        if(g.features&QueueFrames)a9.queue="waiting";
         s.state=act?"tuning":"observe";
         if(!replay)s.energyReason="not_replay";
         else if(!active)s.energyReason="observe_only";
@@ -297,6 +304,11 @@ struct Session {
         if (!driver(clock0) || !guard()) {
             return fail("foreground_or_driver_lost");
         }
+        if(!commitLimits(to,true))return false;
+        clearWindow(mono()+1200000000);
+        return true;
+    }
+    bool commitLimits(const std::vector<Pair> &to,bool allowCue){
         // Recheck the config and owned snapshot immediately before writing.
         bool changed=false;
         for(size_t i=0;i<to.size();++i)changed|=(to[i]!=ledger.v[i].last);
@@ -318,11 +330,14 @@ struct Session {
                 std::to_string(b.last.lo)+".."+std::to_string(b.last.hi)+" kHz";}
             r.event("cpu_applied",s,detail);
             r.put(s,true);
-            if(s.applied&&!everApplied){everApplied=true;firstChange=true;}
+            if(s.applied&&!everApplied){
+                everApplied=true;firstChange=allowCue;
+                if(!allowCue && s.cue=="pending")s.cue="none";
+            }
         }
-        clearWindow(mono()+1200000000);
         return true;
     }
+#include "session_dynamic.inc"
     bool prepare() {
         clock0 = mono();
         if (!d.topo() || !getDomains(d, v))return fail("topology_or_native_opps_missing");
@@ -339,7 +354,11 @@ struct Session {
         cfg.objective=g.objective=="efficiency"?SFAS_OBJECTIVE_EFFICIENCY:SFAS_OBJECTIVE_POWER;
         cfg.min_frames=300;
         cfg.min_duration_ns = 6 * S;
-        if (active) {
+        if(dynamicMode()){
+            loop.prime=adapt::primeDomain(d.t,v);
+            if(loop.prime>=0)s.assist.prime=int(v[loop.prime].id);
+        }
+        if (active && !dynamicMode()) {
             tuner.reset(sfas_tuner_create(&cfg, pol.data(), v.size()));
             if (!tuner)return fail("tuner_init_error");
         }
@@ -370,6 +389,7 @@ struct Session {
     bool step(const sfas_frame_batch&b) {
         if (!enabled())return fail("configuration_or_lifecycle_changed");
         if (g.pkg != b.pkg)return fail("other_foreground");
+        if(!b.n || b.n>SFAS_BATCH_CAP || b.last_present_ns<=0 || b.last_present_ns>mono())return fail("bad_present_interval");
         if (layer.empty()) {
             layer = b.layer;
             refPeriod=b.refresh_period_ns;
@@ -386,18 +406,21 @@ struct Session {
         if (active && (!ledger.validNow() ||
                        !platform()))return fail(ledger.error.empty() ? "platform_changed" : ledger.error);
         if(active)confirmApplied();
+        if(g.features&QueueFrames)loop.queue.poll(s.identity,g.pkg,b,s.assist);
         if (active && !armed) {
             if (!driver(clock0)) {
                 if (mono() - clock0 > 8 * S)return fail("no_driver_events");
                 return true;
             }
             armed = true;
-            return next();
+            if(!dynamicMode())return next();
+            s.phase="adaptive";clearWindow(mono());r.put(s,true);return true;
         }
         if (!collect(b))return false;
+        if(dynamicMode()&&!dynamicStep(b,sample.temp))return false;
         if(active && armed && trialWindow && !dt.empty() && !reportMask)
             reportMask |= witnessed(d,v,cand,start,end,s.trialPolicy);
-        if (active && armed && narrowed && pacing::sustainedLoss(dt.data(),dt.size(),g.target*(hold?1.:.875))) {
+        if (active && armed && !dynamicMode() && narrowed && pacing::sustainedLoss(dt.data(),dt.size(),g.target*(hold?1.:.875))) {
             s.grade="none";
             return fail("sustained_shortfall");
         }
@@ -406,6 +429,7 @@ struct Session {
             r.put(s);
             return true;
         }
+        if(dynamicMode() && loop.control.inPulse() && !unwindDynamic())return false;
         if (!thermal(true))return false;
         if (s.ebpf && active && !driver(clock0))return fail("driver_read_failed");
         if (!active && s.ebpf)(void)driver(clock0);
@@ -416,7 +440,7 @@ struct Session {
         s.avg=met.avg_fps;
         s.low = met.low1_fps;
         s.frames = met.frames;
-        auto pr=pacing::assess(dt.data(),dt.size(),g.target,g.low,s.avg,s.low,uint64_t(b.refresh_period_ns));
+        auto pr=pacing::assess(dt.data(),dt.size(),s.assist.target,g.low,s.avg,s.low,uint64_t(b.refresh_period_ns));
         s.pacingKind=pacing::name(pr.kind); s.medianMs=pr.median_ns/1.e6;
         s.quarters=int(pr.tail_quarters); s.latePct=pr.late_pct;
         s.window={};
@@ -427,7 +451,9 @@ struct Session {
         s.power=s.window.mw();
         if(!replay)power={};
         r.event("window",s,"frames="+std::to_string(met.frames)+"; targets="+std::to_string(g.target)+"/"+std::to_string(g.low)+
-            "; dual_pass="+(pacing::targetsMet(s.avg,s.low,g.target,g.low)?"yes":"no")+"; mW="+num(s.power));
+            "; effective="+std::to_string(s.assist.target)+"; dual_pass="+(pacing::targetsMet(s.avg,s.low,g.target,g.low)?"yes":"no")+"; mW="+num(s.power)+
+            (g.features?"; main="+(s.assist.main<0?Str("unknown"):std::to_string(s.assist.main))+"; pid="+num(s.assist.pid)+
+                "; rescue="+std::to_string(s.assist.rescues)+"; queue="+s.assist.queue+"; submit="+num(s.assist.submit):Str()));
         if (!active) {
             s.phase="observation";
             s.windows++;
@@ -435,6 +461,12 @@ struct Session {
             r.put(s,true);
             clearWindow(mono());
             return true;
+        }
+        if(dynamicMode()){
+            // A mixed-limits window is telemetry, not a verified candidate.
+            s.windows++;s.grade="none";
+            if(narrowed&&!pacing::targetsMet(s.avg,s.low,s.assist.target,g.low)&&!unwindDynamic())return false;
+            r.put(s,true);clearWindow(mono());return true;
         }
         if(hold) {
             if(holdingEnergyGroup && power.group!=holdingEnergyGroup){

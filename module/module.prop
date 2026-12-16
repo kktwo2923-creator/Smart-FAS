@@ -1,6 +1,6 @@
 id=ktwo_smartfas
 name=Smart FAS · 游戏帧率调频
-version=0.8.0-preview8
-versionCode=1008
+version=0.9.0-preview9
+versionCode=1009
 author=Ktwo
-description=仅白名单游戏：确认切出且恢复频限后，回游戏不再额外等 6 秒；重新核验帧，不沿用旧频点。首次默认关闭。
+description=按游戏选用 PID 动态调频、CPCS 主簇、超大核救火、自动帧率换挡与 eBPF 提交观测；保留双目标搜索和能效复核。增强默认关闭。
