@@ -7,6 +7,25 @@ const preview=!api.has(), modeLabel={off:'关闭',observe:'观察',control:'控�
 let cfg=null,busy=false,opened=false,editing=null,pending=null,logsRequested=false,logText='';
 function note(s,error=false){put('linkNote',s);$('linkNote').classList.toggle('error',error);}
 function logsNote(s,error=false){put('logsNote',s);$('logsNote').classList.toggle('error',error);}
+const styleNames={safe:'保守',balanced:'自适应',sport:'性能优先'};
+const styleHelp={safe:'最多下调一档，不救火。',balanced:'最多下调三档，可短时救火。',sport:'最多下调一档，可短时救火。'};
+const defaults={auto_low:false,margin_x10:0,trim_pm:0,style:'balanced',power_guard:true};
+const featureDraft=()=>Number($('featureAssist').checked)+2*Number($('featureGear').checked)+4*Number($('featureQueue').checked);
+const custom=g=>Object.keys(defaults).some(k=>g[k]!==defaults[k]);
+function loadOptions(g=defaults){
+  $('autoLow').checked=g.auto_low;$('powerGuard').checked=g.power_guard;
+  $('margin').value=(g.margin_x10/10).toFixed(1);$('trim').value=g.trim_pm;$('style').value=g.style;
+}
+function optionsDraft(){
+  return {auto_low:$('autoLow').checked,margin_x10:Number($('margin').value)*10,
+    trim_pm:$('trim').valueAsNumber,style:$('style').value,power_guard:$('powerGuard').checked};
+}
+function summarize(){
+  const bits=featureDraft(),g=optionsDraft(),preset=cfg?.adaptive_api===1&&custom(g);
+  put('featureSummary',(bits?featureText(bits):'关闭')+(preset?(bits&1?' · 已自定义':' · 有动态预设'):''));
+  put('advancedSummary',`${styleNames[g.style]||'请选择'} · ${g.auto_low?'自动':'手动'} Low`);
+  put('styleHelp',styleHelp[g.style]||'请选择调频风格。');
+}
 function lock(){
   const no=busy||!cfg||preview, full=cfg&&cfg.games.length===32;
   for(const id of ['pkg','avg','low','objective','mode','replay']) $(id).disabled=busy;
@@ -15,6 +34,12 @@ function lock(){
   $('saveGame').disabled=no||(full&&!editing); $('cancelEdit').disabled=busy;
   for(const id of ['featureAssist','featureGear','featureQueue']) $(id).disabled=no||cfg.enhanced_api!==1;
   $('featureGear').disabled=$('featureAssist').disabled||!$('featureAssist').checked;
+  const supported=cfg?.adaptive_api===1;
+  $('advanced').hidden=!supported;$('adaptiveHint').hidden=supported;
+  put('adaptiveHint',!cfg?'连接并读取配置后可查看支持的设置。':cfg.enhanced_api===1?'当前版本不支持动态高级设置。':'当前版本不支持游戏增强。');
+  for(const id of ['autoLow','margin','trim','style','powerGuard','resetAdvanced'])$(id).disabled=no||!supported;
+  if(!supported)loadOptions();
+  summarize();
   $('removeYes').disabled=no; $('removeNo').disabled=busy;
   $('saveMode').disabled=no||$('mode').value===cfg?.mode;
   $('saveReplay').disabled=no||$('replay').value===String(cfg?.replay);
@@ -47,6 +72,11 @@ Object.assign(maps.reason,{
 });
 maps.event={service_started:'守护已启动',service_stopped:'守护已停止',mode_changed:'调校模式变更',waiting:'等待运行条件',session_begin:'游戏会话开始',observe_ready:'已进入观察',cpu_applied:'CPU 频限读回确认',window:'帧窗记录',holding:'进入保持阶段',cue:'系统轻提示结果',session_end:'游戏会话结束',recovery:'频限恢复检查',assist:'动态调频辅助',gear:'自动帧率换挡'};
 Object.assign(maps.phase,{adaptive:'动态调频'});
+Object.assign(maps.event,{guard:'动态保护检查',rescue:'短时救火评估'});
+Object.assign(maps.reason,{guard_blocked:'动态保护条件未满足',node_identity_changed:'频限节点身份已改变',unverified_journal:'频限恢复记录未通过核验'});
+maps.guard={ok:'保护条件满足',observe:'仅观察',charging:'正在充电',low_battery:'电量不高于 15%',battery_unknown:'电池状态未知',pressure:'系统压力过高',psi_unknown:'PSI 未确认',thermal:'温控限制',no_evidence:'证据不足',off:'未启用'};
+maps.rescue={none:'尚无评估',pending:'等待评估',improved:'观察到改善',neutral:'未见明显改善',unconfirmed:'未确认',suppressed:'已抑制'};
+maps.cadence={unknown:'未确认',uniform:'均匀节奏',fractional:'分数节奏'};
 Object.assign(maps.reason,{assist_evidence_lost:'动态调频证据中断',adaptive_unavailable:'自动换挡不可用'});
 const assistLabels={off:'关闭',observe:'仅观察',replay:'固定回放 · 原搜索',learning:'采集基线',steady:'保持',ease:'下调一档上限',boost:'解除自设上限',rescue:'超大核短时救火',recover:'归还原频限',waiting:'等待有效样本'};
 const queueLabels={off:'关闭',waiting:'等待',attached:'已附着',ready:'就绪',stale:'已过期',denied:'被拒绝',unsupported:'不支持',identity_lost:'身份丢失',missing_symbol:'缺少符号',unavailable:'不可用',invalid:'无效',read_error:'读取失败'};
@@ -123,6 +153,7 @@ const frameNames={ok:'已取得连续呈现帧',not_sampled:'未采样',modal_or
 const stageName=v=>typeof v!=='string'?'未报告':Object.prototype.hasOwnProperty.call(frameNames,v)?frameNames[v]:Object.prototype.hasOwnProperty.call(maps.reason,v)?maps.reason[v]:'未知阶段';
 Object.assign(maps.event,{game_identity:'已识别白名单游戏进程',frame_wait:'游戏帧采样未就绪'});
 Object.assign(maps.reason,{modal_or_unknown_overlay:'遮挡类型未确认，暂停采帧'});
+function identityConfirmed(s){return s&&s.app_identity==='confirmed'&&s.app_identity_source==='visible_apps_pid'&&api.pkgOK(s.app_identity_package)&&Number.isSafeInteger(s.app_identity_pid)&&s.app_identity_pid>0&&Number.isSafeInteger(s.app_identity_age_ms)&&s.app_identity_age_ms>=0&&s.app_identity_age_ms<=2200;}
 function identityText(s){
   if(!s||s.service_alive!==true||staleStatus(s)||s.state==='not_started')return '未报告';
   const fresh=[s.app_identity_age_ms,s.status_age_ms].every(v=>Number.isSafeInteger(v)&&v>=0)&&s.app_identity_age_ms+s.status_age_ms<=2200;
@@ -139,6 +170,40 @@ function showVisit(s){
     ['最近记录时间',new Date(x.time_ms).toLocaleString('zh-CN',{hour12:false})],['当时的 PID',String(x.pid)],
     ['帧采样',stageName(x.frame_status)],['控制条件',gateLabel(x.control_gate)],['该次是否曾确认改频',x.applied_seen?'是 · 有差异读回':'未记录到差异读回']
   ]:[]);
+}
+// The daemon retains snapshots for 5 s, but a control proof is valid for at most 2 s.
+function currentDynamic(x,features){
+  if(!(features&1)||cfg?.adaptive_api!==1||cfg.replay||x.status_age_ms>2000)return false;
+  const game=cfg.games.find(g=>g.pkg===x.package);
+  if(!game||game.features!==features||x.foreground_recognized!==true||x.frame_status!=='ok')return false;
+  if(x.app_identity!==undefined&&(!identityConfirmed(x)||x.app_identity_package!==x.package))return false;
+  const control=cfg.mode==='control'&&x.state==='tuning'&&x.phase==='adaptive'&&
+    !['off','replay','observe'].includes(x.assist_action);
+  const observing=cfg.mode==='observe'&&x.state==='observe'&&x.phase==='observation'&&
+    x.assist_action==='observe'&&x.effective===false;
+  if(!control&&!observing)return false;
+  if(!(x.effective===true&&Number.isSafeInteger(x.applied_bound_count)&&x.applied_bound_count>0||
+      x.effective===false&&x.applied_bound_count===0))return false;
+  return (x.requested_fps==null||x.requested_fps===game.target)&&
+    ['auto_low','style','power_guard'].every(k=>x[k]==null||x[k]===game[k]);
+}
+function showDynamic(x,features){
+  const rows=[];
+  if(currentDynamic(x,features)){
+    const add=(label,key,format)=>{if(x[key]!=null)rows.push([label,format(x[key])]);};
+    add('均帧保护线','working_avg',v=>number(v,2)+' FPS');
+    add('1% Low 保护线','working_low',v=>number(v,2)+' FPS');
+    add('Low 方式','auto_low',v=>v?'自动推导':'手动目标');
+    add('调频风格','style',v=>styleNames[v]);
+    add('呈现节奏类型','cadence_kind',v=>localized('cadence',v));
+    add('仅放电时调频','power_guard',v=>v?'开启':'关闭');
+    add('保护检查','guard_reason',v=>localized('guard',v));
+    add('系统压力 PSI','psi_pct',v=>number(v,2)+'%');
+    add('救火结果','rescue_result',v=>localized('rescue',v));
+    if(x.rescue_evaluated!=null||x.rescue_improved!=null)
+      rows.push(['评估 / 改善次数',number(x.rescue_evaluated)+' / '+number(x.rescue_improved)]);
+  }
+  showRows('adaptiveFacts',rows);$('adaptivePanel').hidden=!rows.length;
 }
 function showStatus(s,msg){
   const x=s&&s.state!=='not_started'?s:{};
@@ -158,13 +223,14 @@ function showStatus(s,msg){
   put('effective',effect);put('effectiveNote',note);
   put('snapshot',msg); for(const [id,k] of [['mean','avg_fps'],['tail','low1_fps'],['power','battery_mw']]) put(id,number(x[k],2));
   const state=s?.state==='waiting'&&recognized===true?'等待呈现样本':localized('state',s?.state);
+  const liveAssist=s?.service_alive===true&&!staleStatus(x)&&['tuning','hold','observe'].includes(x.state)&&x.control_gate==='clear';
+  const features=liveAssist&&Number.isSafeInteger(x.features)?x.features:undefined;
+  showDynamic(x,features);
   const facts=[['状态',state],['原因',reason(x.reason)],['游戏包',val(x.package)],['阶段',localized('phase',x.phase)],['证据等级',localized('grade',x.grade)],['帧 / 窗口',number(x.frames)+' / '+number(x.windows)],['eBPF 附着',x.ebpf_attached===true?'已附着':x.ebpf_attached===false?'未附着':'—'],['单调时间（ns）',number(x.monotonic_ns)]];
   facts.unshift(['快照年龄（ms，读取时）',number(s?.status_age_ms,2)],['已核验差异频限项',number(s?.applied_bound_count)],['本会话系统提示',localized('cue',s?.cue)],['会话 ID',typeof s?.session_id==='number'?number(s.session_id):val(s?.session_id)]);
   const observed=typeof x.median_present_ms==='number'&&Number.isFinite(x.median_present_ms);
   facts.push(['呈现节奏',localized('pacing',x.pacing)],['帧间隔中位数（ms）',number(x.median_present_ms,2)],['慢帧分布',observed&&Number.isInteger(x.tail_quarters)&&x.tail_quarters>=0&&x.tail_quarters<=4?`${x.tail_quarters} / 4 段`:'—'],['单簇试升',localized('response',x.floor_response)],['最近试验域',Number.isSafeInteger(x.trial_policy)&&x.trial_policy>=0?'policy'+x.trial_policy:'—'],['试验 / 复现',number(x.floor_trials)+' / '+number(x.floor_reproduced)]);
   showRows('facts',facts);
-  const liveAssist=x.service_alive===true&&!staleStatus(x)&&['tuning','hold','observe'].includes(x.state)&&x.control_gate==='clear';
-  const features=liveAssist&&Number.isSafeInteger(x.features)?x.features:undefined;
   showRows('enhancedFacts',features===undefined?[]:[
     ['本局增强',featureText(features)],['动态调频',assistLabels[x.assist_action]||'—'],
     ['设定均帧目标',number(x.requested_fps,2)],['当前调频目标',number(x.effective_fps,2)],
@@ -234,7 +300,7 @@ async function copyLogs(){
   logsNote('无法自动复制，已选中日志文本。请长按或用键盘复制。');
 }
 function formNote(s,error=false){put('formNote',s);$('formNote').classList.toggle('error',error);}
-function clearEditor(){editing=null;$('pkg').readOnly=false;$('editor').reset();$('featureAssist').checked=false;$('featureGear').checked=false;$('featureQueue').checked=false;$('cancelEdit').hidden=true;put('formTitle','添加游戏');put('saveGame','添加游戏');for(const id of ['pkg','avg','low']) $(id).removeAttribute('aria-invalid');formNote('单位 FPS；两项目标均为整数。');}
+function clearEditor(){editing=null;$('pkg').readOnly=false;$('editor').reset();$('featureAssist').checked=false;$('featureGear').checked=false;$('featureQueue').checked=false;loadOptions();$('cancelEdit').hidden=true;put('formTitle','添加游戏');put('saveGame','添加游戏');for(const id of ['pkg','avg','low']) $(id).removeAttribute('aria-invalid');formNote('单位 FPS；两项目标均为整数。');}
 function closeDelete(){pending=null;$('removeBox').hidden=true;}
 function render(){
   const list=$('games');list.replaceChildren();put('count',(cfg?cfg.games.length:'—')+' / 32');
@@ -248,7 +314,7 @@ function render(){
         b.onclick=()=>{if(busy||!cfg)return;closeDelete();
           if(action==='删除'){pending=g.pkg;put('removeName','删除 '+g.pkg+'？');$('removeBox').hidden=false;$('removeNo').focus();}
           else{clearEditor();editing=g.pkg;$('pkg').value=g.pkg;$('pkg').readOnly=true;$('avg').value=g.target;$('low').value=g.low;$('objective').value=g.objective;
-            $('featureAssist').checked=!!(g.features&1);$('featureGear').checked=!!(g.features&2);$('featureQueue').checked=!!(g.features&4);
+            $('featureAssist').checked=!!(g.features&1);$('featureGear').checked=!!(g.features&2);$('featureQueue').checked=!!(g.features&4);loadOptions(g);
             $('cancelEdit').hidden=false;put('formTitle','修改游戏设置');put('saveGame','保存修改');lock();$('avg').focus();}
         };
       }item.append(text,actions);list.append(item);
@@ -279,12 +345,11 @@ async function connect(){if(busy||preview)return;busy=true;opened=true;cfg=null;
 async function mutate(op,...args){if(busy||!cfg||preview)return;busy=true;lock();note('正在保存，请稍候…');
   const modeDraft=$('mode').value!==cfg.mode?$('mode').value:null;
   const replayDraft=$('replay').value!==String(cfg.replay)?$('replay').value:null;
-  const featureDraft=(
-    ($('featureAssist').checked?1:0)|($('featureGear').checked?2:0)|($('featureQueue').checked?4:0)
-  );
+  const featureBits=featureDraft(),advanced=optionsDraft();
   const cueDraft=$('cue').checked!==cfg.cue?$('cue').checked:null;
   try{
-    if(op==='set' && cfg.enhanced_api===1) args=[args[0],args[1],args[2],args[3],featureDraft];
+    if(op==='set' && cfg.adaptive_api===1) args=[args[0],args[1],args[2],args[3],featureBits,advanced.auto_low?1:0,advanced.margin_x10,advanced.trim_pm,advanced.style,advanced.power_guard?1:0];
+    else if(op==='set' && cfg.enhanced_api===1) args=[args[0],args[1],args[2],args[3],featureBits];
     cfg=await api.read(op,...args);if(op==='set'||(op==='del'&&editing===args[0]))clearEditor();closeDelete();render();
     if(op!=='mode'&&modeDraft&&(modeDraft==='off'||cfg.games.length))$('mode').value=modeDraft;
     if(op!=='replay'&&replayDraft!==null)$('replay').value=replayDraft;
@@ -313,8 +378,11 @@ $('editor').onsubmit=e=>{e.preventDefault();if(busy||preview||!cfg)return;
   if(!digits(l)||!api.goalsOK(Number(a),Number(l)))return fail('low','1% Low 须是 5 至目标平均帧率之间的整数。');
   const preference=$('objective').value;
   if(!api.objectiveOK(preference))return fail('objective','请选择一种有效的选档偏好。');
+  if(cfg.adaptive_api===1){const o=optionsDraft();if(!Number.isInteger(o.margin_x10)||o.margin_x10<0||o.margin_x10>30)return fail('margin','余量须为 0.0–3.0 FPS，按 0.1 步进。');if(!Number.isInteger(o.trim_pm)||o.trim_pm<-50||o.trim_pm>10)return fail('trim','微调须为 −50 至 +10 的整数。');}
   mutate('set',p,Number(a),Number(l),preference);
 };
+$('resetAdvanced').onclick=()=>{loadOptions();summarize();};
+$('autoLow').onchange=summarize;$('margin').oninput=summarize;$('trim').oninput=summarize;$('style').onchange=summarize;$('powerGuard').onchange=summarize;
 $('cancelEdit').onclick=()=>{clearEditor();lock();$('pkg').focus();};
 $('removeYes').onclick=()=>{if(pending&&cfg?.games.some(g=>g.pkg===pending))mutate('del',pending);};
 $('removeNo').onclick=()=>{const b=Array.from($('games').querySelectorAll('button')).find(e=>e.getAttribute('aria-label')==='删除 '+pending);closeDelete();b?.focus();};

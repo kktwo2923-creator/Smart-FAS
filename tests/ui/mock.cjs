@@ -8,11 +8,11 @@ function page(t,kind='modern',games=[]){
   t.after(()=>w.close());const calls=[],cfg={mode:'off',replay:false,games};
   const mock={status:{state:'not_started'},logs:{available:false,events:[]}};
   function run(cmd){assert.ok(cmd.startsWith(bin+' '));const s=cmd.slice(bin.length+1);calls.push(s);
-    const [op,p,a,l,objective,bits]=s.split(' ');let v=cfg;
+    const [op,p,a,l,objective,bits,auto,margin,trim,style,guard]=s.split(' ');let v=cfg;
     if(op==='set'&&bits!==undefined){
       assert.equal(cfg.enhanced_api,1);
       const g=cfg.games.find(g=>g.pkg===p);
-      if(g)g.features=Number(bits);else cfg.games.push({pkg:p,features:Number(bits)});
+      if(g){g.features=Number(bits);if(auto!==undefined)Object.assign(g,{auto_low:auto==='1',margin_x10:+margin,trim_pm:+trim,style,power_guard:guard==='1'});}else cfg.games.push({pkg:p,features:Number(bits)});
     }
     if(op==='mode')cfg.mode=p;else if(op==='replay')cfg.replay=p==='1';
     else if(op==='cue')cfg.cue=p==='1';else if(op==='logs')v=mock.logs;
@@ -234,4 +234,17 @@ test('P9：提交与呈现分列、不把暂无数据当零、清除过期增强
   Object.assign(mock.status,{pid_output:null,submit_fps:null,submit_match:null,queue_state:'unsupported'});
   await click('refresh');assert.match(facts(),/不支持/);assert.doesNotMatch(facts(),/-0.32|68/);
   mock.status.state='released';await click('refresh');assert.equal(facts(),'');
+});
+
+test('P10：高级设置单次原子保存、读回和旧版本禁用',async t=>{
+ const {w,$,cfg,calls,click,submit}=page(t,'modern');await click('connect');
+ assert.equal($('advanced').hidden,true);assert.equal($('autoLow').disabled,true);
+ cfg.adaptive_api=1;cfg.enhanced_api=1;cfg.games=[{pkg:'com.game',target:165,low:5,objective:'power',features:1,auto_low:false,margin_x10:0,trim_pm:0,style:'balanced',power_guard:true}];await click('connect');
+ $('games').querySelector('button').click();$('autoLow').checked=true;$('margin').value='1.2';$('trim').value='5';$('style').value='sport';$('powerGuard').checked=false;
+ await submit('com.game','165','5');assert.equal(calls.at(-1),'set com.game 165 5 power 1 1 12 5 sport 0');
+});
+test('P10：高级设置越界和畸形回执拒绝',async t=>{
+ const {w,click,cfg,calls,mock}=page(t);cfg.adaptive_api=1;cfg.enhanced_api=1;cfg.games=[{pkg:'com.game',target:60,low:5,objective:'power',features:1,auto_low:false,margin_x10:0,trim_pm:0,style:'balanced',power_guard:true}];await click('connect');
+ for(const x of [31,-1,2.5])await assert.rejects(()=>w.SmartFAS.read('set','com.game',60,5,'power',1,0,x,0,'balanced',1));
+ mock.override={errno:0,stdout:JSON.stringify({...cfg,games:[{...cfg.games[0],margin_x10:31}]})};await assert.rejects(()=>w.SmartFAS.read('config'));
 });

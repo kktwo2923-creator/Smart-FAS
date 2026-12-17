@@ -128,11 +128,32 @@ inline bool digits(const Str&s) {
     return !s.empty() && s.find_first_not_of("0123456789") == Str::npos;
 }
 inline bool objectiveOK(const Str &s) {return s=="power" || s=="efficiency";}
+struct Options {
+    bool autoLow=false;
+    int marginX10=0, trimPm=0;
+    Str style="balanced";
+    bool powerGuard=true;
+    bool custom()const{return autoLow||marginX10||trimPm||style!="balanced"||!powerGuard;}
+    Str encode()const{
+        return Str(autoLow?"1 ":"0 ")+std::to_string(marginX10)+" "+std::to_string(trimPm)+" "+style+(powerGuard?" 1":" 0");
+    }
+    Str fields()const{
+        return Str(",\"auto_low\":")+(autoLow?"true":"false")+",\"margin_x10\":"+std::to_string(marginX10)+
+            ",\"trim_pm\":"+std::to_string(trimPm)+",\"style\":"+json(style)+",\"power_guard\":"+(powerGuard?"true":"false");
+    }
+};
+inline bool parseOptions(const Str &low,const Str &margin,const Str &trimPm,const Str &style,const Str &power,Options &out){
+    const auto m=integer(margin),t=integer(trimPm);
+    if(!m||*m<0||*m>30||margin!=std::to_string(*m)||!t||*t< -50||*t>10||trimPm!=std::to_string(*t)||
+        (power!="0"&&power!="1")||(low!="0"&&low!="1")||(style!="safe"&&style!="balanced"&&style!="sport"))return false;
+    out={low=="1",int(*m),int(*t),style,power=="1"};return true;
+}
 struct Profile {
     Str pkg;
     int target, low;
     Str objective = "power";
     unsigned features=0;
+    Options options{};
 };
 constexpr unsigned Dynamic=1, AutoGear=2, QueueFrames=4;
 inline bool featureOK(const Str &s){return s.size()==1 && Str("013457").find(s[0])!=Str::npos;}
@@ -144,7 +165,8 @@ inline bool updateProfile(std::map<Str,Profile> &games,const Str &p,const Str &a
     Str pick=objective?*objective:i==games.end()?"power":i->second.objective;
     if(mask&&!featureOK(*mask))return false;
     unsigned bits=mask?unsigned((*mask)[0]-'0'):i==games.end()?0u:i->second.features;
-    games[p]={p,int(*aa),int(*ll),std::move(pick),bits};
+    const auto opt=i==games.end()?Options{}:i->second.options;
+    games[p]={p,int(*aa),int(*ll),std::move(pick),bits,opt};
     return true;
 }
 struct Config {
@@ -163,7 +185,7 @@ inline bool parseConfig(const Str&s, Config&out) {
         Lines f(line);
         Str k,a,b,c,extra;
         if (!(f>>k))continue;
-        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"||(a=="4"&&x.games.empty())))version=a[0]-'0';
+        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"||((a=="4"||a=="5")&&x.games.empty())))version=a[0]-'0';
         else if(k=="cue"&&!seenCue&&(f>>a)&&(a=="0"||a=="1")){x.cue=a=="1";seenCue=true;}
         else if (k == "mode" && !mode && (f >> a) && (a == "off" || a == "observe" || a == "control")) {
             x.mode = a;
@@ -182,11 +204,16 @@ inline bool parseConfig(const Str&s, Config&out) {
                 objective=extra;
             }
             unsigned bits=0;
-            if(version==4){
+            if(version>=4){
                 if(!(f>>extra)||!featureOK(extra))return false;
                 bits=unsigned(extra[0]-'0');
             }
-            x.games.emplace(a,Profile{a,int(*t),int(*lo),std::move(objective),bits});
+            Options opt;
+            if(version==5){
+                Str al,m,pm,style,power;
+                if(!(f>>al>>m>>pm>>style>>power)||!parseOptions(al,m,pm,style,power,opt))return false;
+            }
+            x.games.emplace(a,Profile{a,int(*t),int(*lo),std::move(objective),bits,opt});
         } else return false;
         if(f>>extra)return false;
     }
@@ -199,23 +226,26 @@ inline Str encode(const Config &c) {
     bool hasPreference=false;
     for(const auto &[p,g]:c.games)hasPreference|=(g.objective!="power");
     bool enhanced=std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.features!=0;});
-    Str s=Str(enhanced?"v 4\nmode ":!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
+    const bool v5=std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.options.custom();});
+    enhanced|=v5;
+    Str s=Str(v5?"v 5\nmode ":enhanced?"v 4\nmode ":!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
     if(!c.cue)s+="cue 0\n";
     for(const auto &[p,g]:c.games){
         s+="game "+p+" "+std::to_string(g.target)+" "+std::to_string(g.low);
         if(enhanced||g.objective!="power")s+=" "+g.objective;
         if(enhanced)s+=" "+std::to_string(g.features);
+        if(v5)s+=" "+g.options.encode();
         s+='\n';
     }
     return s;
 }
 inline Str configJson(const Config&c) {
-    Str s="{\"enhanced_api\":1,\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
+    Str s="{\"enhanced_api\":1,\"adaptive_api\":1,\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
        ",\"cue\":"+(c.cue?"true":"false")+",\"games\":[";
     for (auto&[p, g] : c.games) {
         if (s.back() != '[')s += ',';
         s += "{\"pkg\":" + json(p) + ",\"target\":" + std::to_string(g.target) + ",\"low\":" + std::to_string(g.low) +
-             ",\"objective\":" + json(g.objective) + ",\"features\":"+std::to_string(g.features)+"}";
+             ",\"objective\":" + json(g.objective) + ",\"features\":"+std::to_string(g.features)+g.options.fields()+"}";
     }
     return s + "]}";
 }

@@ -29,7 +29,7 @@ int run() {
     SysIo io;
     Ledger ledger(io,home+"/owned",boot);
     Snap idle;
-    rec.event("service_started",idle,"v0.9.0-preview9");
+    rec.event("service_started",idle,"v0.10.0-preview10");
     const bool hasJournal=access(ledger.path.c_str(),F_OK)==0;
     if(!ledger.recover()){
         idle.state="blocked";idle.reason=ledger.error;
@@ -162,7 +162,7 @@ int run() {
             if(s.loop.control.inPulse()){
                 const auto left=s.loop.control.until-mono();
                 if(left>0)usleep(useconds_t(std::min<int64_t>(left/1000,65000)));
-                if(!quit && mono()>=s.loop.control.until && !s.unwindDynamic())break;
+                if(!quit && mono()>=s.loop.control.until && !s.unwindDynamic(true))break;
             }else pauseMs(sfas_frames_delay_ms(fs.get()));
             if (quit)break;
             s.s.identity=identities.sample(allow,bootNs());
@@ -175,6 +175,7 @@ int run() {
                 break;
             }
         }
+        s.finishReview(false);
         s.loop.queue.close(s.s.assist,"off");s.s.assist={};
         s.clearApplied();s.invalidateEnergy();
         s.s.state="released";s.s.limits="[]";s.s.grade="none";
@@ -249,7 +250,7 @@ int watch(const Str&pkg, int seconds) {
     return 0;
 }
 void usage() {
-    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency [0|1|3|4|5|7]] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | cue-check | run | recover");
+    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency [0|1|3|4|5|7 [AUTO_LOW MARGIN_X10 TRIM_PM safe|balanced|sport POWER_GUARD]]] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | cue-check | run | recover");
 }
 }
 int main(int argc, char**argv) {
@@ -342,9 +343,10 @@ int main(int argc, char**argv) {
         puts(configJson(c).c_str());
         return 0;
     }
-    if (cmd=="set" && argc>=5 && argc<=7) {
-        const Str objective=argc>=6?argv[5]:"",mask=argc==7?argv[6]:"";
-        if (!updateProfile(c.games,argv[2],argv[3],argv[4],argc>=6?&objective:nullptr,argc==7?&mask:nullptr))return 2;
+    if (cmd=="set" && ((argc>=5 && argc<=7)||argc==12)) {
+        const Str objective=argc>=6?argv[5]:"",mask=argc>=7?argv[6]:"";
+        if (!updateProfile(c.games,argv[2],argv[3],argv[4],argc>=6?&objective:nullptr,argc>=7?&mask:nullptr))return 2;
+        if(argc==12 && !parseOptions(argv[7],argv[8],argv[9],argv[10],argv[11],c.games.at(argv[2]).options))return 2;
     } else if (cmd == "del" && argc == 3) {
         if (!c.games.erase(argv[2]))return 2;
         if (c.games.empty())c.mode = "off";
@@ -365,7 +367,7 @@ int main(int argc, char**argv) {
     }
     Config check;
     auto data = encode(c);
-    if (!parseConfig(data, check) || !atomic(home + "/config", data) || read(home+"/config")!=trim(data)) {
+    if (!parseConfig(data, check) || encode(check)!=data || !atomic(home + "/config", data) || read(home+"/config")!=trim(data)) {
         fputs("persist failed\n", stderr);
         return 1;
     }

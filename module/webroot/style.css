@@ -5,7 +5,23 @@ nav[aria-label] button{padding-inline:4px}
 .check-row{display:flex;align-items:center;gap:10px;min-height:48px;cursor:pointer}
 .check-row input{flex:none;width:1.3rem;height:1.3rem;min-height:0;margin:0;padding:0;accent-color:var(--accent)}
 .runtime-summary{margin-top:12px;padding:12px;border-radius:10px;background:var(--soft)}
-.features{border:1px solid var(--line);border-radius:10px;margin:12px 0 0;padding:8px 10px}.features legend{font-weight:650;padding:0 4px}.features .check-row{min-height:42px}.features small{display:block;font-weight:400}.features details,.status-help{margin-top:8px}.features summary,.status-help summary{cursor:pointer;font-weight:600;padding:5px 0}.enhanced-facts{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.features{border:1px solid var(--line);border-radius:10px;margin-top:12px;padding:0 10px;min-width:0}
+.features[open]{padding-bottom:8px}
+.features small,.adaptive-panel small{display:block;font-weight:400;margin-top:3px}
+.features .check-row{margin:6px 0;line-height:1.4}
+.features summary,.status-help summary{cursor:pointer;font-weight:650;min-height:48px;padding:11px 0;touch-action:manipulation}
+.features summary small{display:inline;font-weight:500;margin-inline-start:4px}
+.advanced{margin-top:6px;border-top:1px solid var(--line)}
+.advanced summary,.adaptive-panel h3{color:var(--accent)}
+.advanced p,.advanced>small{margin:4px 0 10px}
+.advanced .pair label{min-width:0}
+.advanced button{font-size:.91rem;margin-top:6px}
+[aria-invalid=true]{border-color:var(--warn)}
+.status-help{margin-top:8px}
+.enhanced-facts:not(:empty){margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.adaptive-panel dl{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);margin-bottom:0;font-size:.92rem;gap:5px 8px}
+.adaptive-panel dd{font-variant-numeric:tabular-nums;font-weight:600}
+@media(max-width:25rem){.features summary small{display:block;margin-inline-start:1.15rem}}
 .runtime-summary p{margin:8px 0 0}
 dl.live-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));margin:0;gap:8px 12px}
 .live-facts dt{font-size:.85rem}

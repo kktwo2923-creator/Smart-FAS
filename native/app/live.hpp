@@ -35,7 +35,8 @@ struct Live {
 };
 inline uint64_t limitsTag(const std::vector<Bound> &v) {
     uint64_t hash=14695981039346656037ULL;
-    for(const auto &b:v)for(auto n:{uint64_t(b.id),uint64_t(b.base.lo),uint64_t(b.base.hi),uint64_t(b.last.lo),uint64_t(b.last.hi)}){
+    for(const auto &b:v)for(auto n:{uint64_t(b.id),uint64_t(b.base.lo),uint64_t(b.base.hi),uint64_t(b.last.lo),uint64_t(b.last.hi),
+                                  b.nodes[0].dev,b.nodes[0].ino,b.nodes[1].dev,b.nodes[1].ino}){
         hash^=n;hash*=1099511628211ULL;
     }
     return hash;
@@ -72,17 +73,18 @@ inline bool workerMatches(const Worker &w,const Str &moduleBin){
     auto cmd=read(base+"/cmdline",1024);
     return cmd==moduleBin+Str("\0run\0",5) && procStart(w.pid)==w.start;
 }
-inline bool checkOwned(const Str &home,unsigned expected,uint64_t tag){ 
+inline bool checkOwned(Ledger &l,unsigned expected,uint64_t tag){
+    if(!expected||l.load()!=Ledger::LOADED||l.in!=-1)return false;
+    unsigned verified=0;
+    for(const auto &p:l.v)verified+=(p.base.lo!=p.last.lo)+(p.base.hi!=p.last.hi);
+    if(verified!=expected||limitsTag(l.v)!=tag||!l.validNow())return false;
+    // Reject an in-flight/replaced record while status sampled the nodes.
+    return l.load()==Ledger::LOADED&&l.in==-1&&limitsTag(l.v)==tag;
+}
+inline bool checkOwned(const Str &home,unsigned expected,uint64_t tag){
     if(!expected)return false;
     SysIo io;
     Ledger l(io,home+"/owned",read("/proc/sys/kernel/random/boot_id"));
-    if(l.load()!=Ledger::LOADED)return false;
-    unsigned verified=0;
-    for(size_t i=0;i<l.v.size();++i){
-        auto &p=l.v[i];
-        if(i==size_t(l.in)) (l.f?p.last.lo:p.last.hi)=l.wanted;
-        verified+=(p.base.lo!=p.last.lo)+(p.base.hi!=p.last.hi);
-    }
-    return verified==expected&&limitsTag(l.v)==tag&&l.validNow();
+    return checkOwned(l,expected,tag);
 }
 } // sf

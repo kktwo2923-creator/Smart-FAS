@@ -10,6 +10,8 @@ struct Pulse {
     double fps=0, seconds=0, lateTail=0, p90=0;
     int cadence=0;
     bool isolated=false;
+    bool fractional=false;
+    double expectedTailNs=0;
 };
 inline Pulse describe(const std::vector<uint64_t>& d, int64_t period) {
     if(d.size()<8 || d.size()>1024 || period<3*ms || period>100*ms)return {};
@@ -45,9 +47,31 @@ inline Pulse describe(const std::vector<uint64_t>& d, int64_t period) {
             lo=std::min(phase,lo);hi=std::max(phase,hi);
             if(hi-lo>1.09){valid=false;break;}
         }
-        if(valid&&shortN>=2&&d.size()-shortN>=2){p.cadence=gear;break;}
+        if(valid&&shortN>=2&&d.size()-shortN>=2){
+            p.cadence=gear;p.fractional=true;p.expectedTailNs=(lower+1)*double(period);break;
+        }
     }
     return p;
+}
+// Dynamic decisions only. Neither the stored goals nor the strict replay tuner
+// use this derived guard band. The allowance is a minimum, not a second margin.
+struct Goals {double avg,low;};
+inline Goals goals(int target,int manualLow,int64_t period,const Options &o){
+    if(target<15 || target>240 || manualLow<5 || manualLow>240)return {NAN,NAN};
+    const auto slack=std::max(.0015,o.marginX10/600.0);
+    const double avg=target*std::clamp(1.-slack+o.trimPm*.001,.95,1.);
+    if(!o.autoLow)return {avg,double(manualLow)};
+    double low=std::ceil(target*.80);
+    if(period>=3*ms && period<=100*ms){
+        // Allow the slower of two legal presentation beats. This passive
+        // estimate must never authorize trimming without a real phase check.
+        const double beats=1.e9/target/period;
+        if(beats>=1. && std::abs(beats-std::round(beats))>=.09){
+            const auto tail=std::ceil(beats)*period;
+            low=std::min(low,std::floor(.99e9/tail));
+        }
+    }
+    return {avg,std::max(5.,std::min(low,std::floor(avg)))};
 }
 struct Gear {
     int ceiling,low,target,vote=0; unsigned changes=0,consecutive=0;
@@ -143,7 +167,8 @@ struct Control {
         resetVotes();lastChange=now;return {j,before,"recover"};
     }
     Choice decide(const Pulse &p,int target,int low,int main,int prime,double primeShare,
-                  int64_t reported,bool fresh,int64_t now,const std::vector<Domain>& v,const std::vector<Pair>& last){
+                  int64_t reported,bool fresh,int64_t now,const std::vector<Domain>& v,const std::vector<Pair>& last,
+                  const Options &opt=Options{},int64_t period=0){
         if(inPulse()){
             if(now>=until || !reported || !fresh || main<0)return restore(now);
             return {-1,{},"rescue"};
@@ -156,11 +181,18 @@ struct Control {
         if(opp.empty())return {-1,{},"waiting"};
         const auto here=last[main];
         const bool capped=here.hi<v[main].base.hi;
-        const double mean=target/p.fps-1,tail=p.p90*low/1e9-1;
+        const auto guard=goals(target,low,period,opt);
+        if(!std::isfinite(guard.avg)||!std::isfinite(guard.low)||!(p.fps>0)){
+            resetVotes();return {-1,{},"waiting"};
+        }
+        const bool conservative=opt.style=="safe",performance=opt.style=="sport";
+        const bool fraction=p.fractional && p.cadence==target && p.expectedTailNs>0;
+        const double tailBudget=fraction?p.expectedTailNs:1.e9/target;
+        const double mean=guard.avg/p.fps-1,tail=p.p90*guard.low/1e9-1;
         const bool flat=p.cadence && p.cadence<target;
-        // A small positive reserve allows slowly trimming one native OPP when
-        // the scene is frame-paced at the target. Never trim on a tail miss.
-        const bool safe=p.fps>=.999*target && p.lateTail*low<=1.001e9;
+        // Reject phase-clustered slow beats even if their average looks right.
+        const bool healthyTail=p.p90<=tailBudget*1.08 && p.lateTail*guard.low<=1.e9;
+        const bool safe=p.fps>=guard.avg && healthyTail;
         const double error=p.isolated?0.:std::max(mean,tail)-(safe?.035:0.);
         const double u=pid.feed(error,p.seconds);
         if(!fresh){resetVotes();return {-1,{},"waiting"};}
@@ -169,7 +201,7 @@ struct Control {
             return {main,v[main].base,"boost"}; // undo our cap before testing a floor
         }
         if(flat||p.isolated){resetVotes();return {};}
-        if(primed(prime,v,reported,primeShare) && u>=.24 && p.p90*target>1.25e9 &&
+        if(!conservative && !fraction && primed(prime,v,reported,primeShare) && u>=(performance?.20:.24) && p.p90*target>1.25e9 &&
            now>=restUntil && rescues<12){
             if(++stress>=2){
                 const auto &a=v[prime].opp;const auto base=last[prime];
@@ -183,15 +215,20 @@ struct Control {
             }
         }else stress=0;
         // After a rescue, let a full telemetry window settle before trimming again.
-        if(safe && u<-.025 && !p.isolated && p.p90*target<=1.08e9 && (!restUntil || now>=restUntil+2000*ms)){
-            run=std::min(4,run+1);
-            if(run>=4 && now-lastChange>=2000*ms){
+        if(safe && u<-.025 && !p.isolated && (!restUntil || now>=restUntil+2000*ms)){
+            const int votes=conservative?6:performance?8:4;
+            run=std::min(votes,run+1);
+            if(run>=votes && now-lastChange>=(performance?4000:2000)*ms){
                 auto it=std::lower_bound(opp.begin(),opp.end(),here.hi);
                 if(it!=opp.begin()){
                     const int64_t next=*--it;
                     // Never cut below current demand or more than three native OPPs.
-                    if(next>=here.lo && next>=reported && next>=v[main].base.hi*.75 &&
-                       opp.end()-it<=4 && next<here.hi){
+                    const auto orig=v[main].base.hi;
+                    const double retain=performance?.90:conservative?.85:.75;
+                    const auto top=std::lower_bound(opp.begin(),opp.end(),orig);
+                    const int depth=conservative||performance?1:3;
+                    if(next>here.lo && next>=reported && next>=orig*retain &&
+                       top-it<=depth && next<here.hi && (!conservative||orig-next<=400000)){
                         run=0;lastChange=now;
                         return {main,{here.lo,next},"ease"};
                     }

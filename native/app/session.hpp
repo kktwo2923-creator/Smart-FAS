@@ -182,7 +182,8 @@ struct Session {
         s.pkg=g.pkg;s.foregroundRecognized=true;s.controlGate="clear";
         s.objective=g.objective;
         auto &a9=s.assist;
-        a9.features=g.features;a9.requested=a9.target=g.target;
+        a9.features=g.features;a9.requested=a9.target=g.target;a9.options=g.options;
+        if(!active)a9.health={"observe",NAN};
         if(g.features&Dynamic)a9.action=replay?"replay":act?"learning":"observe";
         if(g.features&QueueFrames)a9.queue="waiting";
         s.state=act?"tuning":"observe";
@@ -350,6 +351,7 @@ struct Session {
             ledger.v.push_back({p.id, p.base, p.base});
             pol.push_back({p.opp.data(), uint16_t(p.opp.size()), 0, uint16_t(p.opp.size() - 1)});
         }
+        if(active&&!ledger.pin())return fail(ledger.error.empty()?"node_identity_changed":ledger.error);
         sfas_config_default(&cfg,g.target,g.low);
         cfg.objective=g.objective=="efficiency"?SFAS_OBJECTIVE_EFFICIENCY:SFAS_OBJECTIVE_POWER;
         cfg.min_frames=300;
@@ -394,6 +396,7 @@ struct Session {
             layer = b.layer;
             refPeriod=b.refresh_period_ns;
         }
+        if(dynamicMode())s.assist.working=adapt::goals(s.assist.target,g.low,refPeriod,g.options);
         if(layer!=b.layer||b.refresh_period_ns!=refPeriod||refPeriod<3000000||refPeriod>100000000)
             return fail("display_or_layer_changed");
         if (!thermal(false))return false;
@@ -429,7 +432,7 @@ struct Session {
             r.put(s);
             return true;
         }
-        if(dynamicMode() && loop.control.inPulse() && !unwindDynamic())return false;
+        if(dynamicMode() && loop.control.inPulse() && !unwindDynamic(true))return false;
         if (!thermal(true))return false;
         if (s.ebpf && active && !driver(clock0))return fail("driver_read_failed");
         if (!active && s.ebpf)(void)driver(clock0);
@@ -440,7 +443,8 @@ struct Session {
         s.avg=met.avg_fps;
         s.low = met.low1_fps;
         s.frames = met.frames;
-        auto pr=pacing::assess(dt.data(),dt.size(),s.assist.target,g.low,s.avg,s.low,uint64_t(b.refresh_period_ns));
+        const auto limits=dynamicMode()?s.assist.working:adapt::Goals{double(g.target),double(g.low)};
+        auto pr=pacing::assess(dt.data(),dt.size(),limits.avg,limits.low,s.avg,s.low,uint64_t(b.refresh_period_ns));
         s.pacingKind=pacing::name(pr.kind); s.medianMs=pr.median_ns/1.e6;
         s.quarters=int(pr.tail_quarters); s.latePct=pr.late_pct;
         s.window={};
@@ -453,6 +457,7 @@ struct Session {
         r.event("window",s,"frames="+std::to_string(met.frames)+"; targets="+std::to_string(g.target)+"/"+std::to_string(g.low)+
             "; effective="+std::to_string(s.assist.target)+"; dual_pass="+(pacing::targetsMet(s.avg,s.low,g.target,g.low)?"yes":"no")+"; mW="+num(s.power)+
             (g.features?"; main="+(s.assist.main<0?Str("unknown"):std::to_string(s.assist.main))+"; pid="+num(s.assist.pid)+
+                "; guard_avg="+num(limits.avg)+"; guard_low="+num(limits.low)+
                 "; rescue="+std::to_string(s.assist.rescues)+"; queue="+s.assist.queue+"; submit="+num(s.assist.submit):Str()));
         if (!active) {
             s.phase="observation";
@@ -465,7 +470,10 @@ struct Session {
         if(dynamicMode()){
             // A mixed-limits window is telemetry, not a verified candidate.
             s.windows++;s.grade="none";
-            if(narrowed&&!pacing::targetsMet(s.avg,s.low,s.assist.target,g.low)&&!unwindDynamic())return false;
+            if(narrowed&&!pacing::targetsMet(s.avg,s.low,limits.avg,limits.low)){
+                if(!unwindDynamic())return false;
+                loop.control.resetVotes();loop.control.lastChange=mono();
+            }
             r.put(s,true);clearWindow(mono());return true;
         }
         if(hold) {

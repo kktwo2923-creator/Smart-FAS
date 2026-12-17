@@ -3,6 +3,10 @@ struct GameSim:Sim {
     using Sim::Sim;
     bool valid=true,missing=false,migrate=false;
     uint64_t countA=0,countB=0;
+    Str battery="Discharging",capacity="70",psi="some avg10=1.25 avg60=2.00 avg300=1.00 total=7412";
+    adapt::Health healthNow(int temp)override{
+        return adapt::checkHealth(battery,capacity,temp,level,psi,g.options.powerGuard);
+    }
     bool sameGeneration()const override{return valid;}
     bool sampleTasks(adapt::Tasks &tasks)override{
         if(missing)return false;

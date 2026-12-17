@@ -1,5 +1,7 @@
 #pragma once
 #include "residency.hpp"
+#include "guard.hpp"
+#include "rescue.hpp"
 #include "identity_evidence.hpp"
 #include "../probe/sfas_queue.h"
 #include "../frames/sfas_frames.h"
@@ -12,6 +14,18 @@ struct Stats {
     Str action="off",queue="off";
     double submit=NAN,pid=NAN,share=NAN;
     std::optional<bool> match;
+    Options options{};
+    Goals working{NAN,NAN};
+    Health health{};
+    Str cadence="unknown",review="none";
+    unsigned evaluated=0,improved=0;
+    Str adaptiveFields()const{
+        if(!(features&Dynamic)||action=="replay")return "";
+        return options.fields()+",\"working_avg\":"+num(working.avg)+",\"working_low\":"+num(working.low)+
+           ",\"guard_reason\":"+json(health.why)+",\"psi_pct\":"+num(health.psi)+",\"cadence_kind\":"+json(cadence)+
+           ",\"rescue_result\":"+json(review)+",\"rescue_evaluated\":"+std::to_string(evaluated)+
+           ",\"rescue_improved\":"+std::to_string(improved);
+    }
     void resetRate(){submit=NAN;match.reset();}
     Str pack()const{
         if(!features)return "";
@@ -21,7 +35,7 @@ struct Stats {
              ",\"pid_output\":"+num(pid)+",\"assist_action\":"+json(action)+",\"rescue_count\":"+std::to_string(rescues)+
              ",\"main_policy\":"+name(main)+",\"prime_policy\":"+name(prime)+",\"main_share_pct\":"+num(share)+
              ",\"submit_fps\":"+num(submit)+",\"queue_state\":"+json(queue)+
-             ",\"submit_match\":"+(match?(*match?"true":"false"):"null");
+             ",\"submit_match\":"+(match?(*match?"true":"false"):"null")+adaptiveFields();
     }
 };
 // Compare counts over similar elapsed times, not individual surfaces or frames.
@@ -94,11 +108,20 @@ struct Loop {
     Residency residency;
     Leader leader; Control control;
     Gear gear;
+    RescueReview review;
+    bool trusted=false;
+    int stable=0;
+    int64_t lastGuard=0,lastGuardLog=0;
+    void unlearn(){trusted=false;stable=0;}
+    void cadenceVote(const Pulse &p){
+        if(p.cadence==gear.target){stable=std::min(2,stable+1);if(stable==2)trusted=true;}
+        else stable=0;
+    }
     int prime=-1;
     int64_t lastScan=0,proofAt=0,last=0;
     int64_t span=0;uint32_t pid=0;uint64_t generation=0;
     std::vector<uint64_t> shortFrames;
-    explicit Loop(const Profile &p):gear(p.target,p.low){}
+    explicit Loop(const Profile &p):gear(p.target,p.options.autoLow?15:p.low){}
     void breakWindow(){last=span=0;shortFrames.clear();gear.forget();control.resetVotes();}
     std::optional<Pulse> take(const sfas_frame_batch& b,int64_t after){
         if(!b.n||b.n>SFAS_BATCH_CAP)return {};

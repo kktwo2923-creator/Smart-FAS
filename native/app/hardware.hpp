@@ -112,7 +112,11 @@ inline bool getDomains(Device&d, std::vector<Domain> &out) {
         v.online.assign(p.affected_cpus.values.v, p.affected_cpus.values.v + p.affected_cpus.values.n);
         for (size_t j = 0; j < p.opp_khz.values.n; j++) {
             auto k = p.opp_khz.values.v[j];
-            if (k >= v.base.lo && k <= v.base.hi)v.opp.push_back(k);
+            if(k<v.base.lo || k>v.base.hi)continue;
+            const auto &boost=p.boost_khz;
+            if(boost.status==SFAS_PROBE_OK && boost.values.n &&
+               std::binary_search(boost.values.v,boost.values.v+boost.values.n,k))continue;
+            v.opp.push_back(k);
         }
         if (v.opp.empty() || v.opp.size() > SFAS_MAX_OPPS)return false;
         out.push_back(std::move(v));

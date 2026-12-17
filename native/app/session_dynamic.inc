@@ -7,10 +7,48 @@
             procStart(pid_t(loop.pid))==loop.generation;
     }
     virtual bool sampleTasks(adapt::Tasks& out){return adapt::Residency::scan(loop.pid,loop.generation,v,out);}
+    virtual adapt::Health healthNow(int temp){return adapt::readHealth(meter.bat,temp,level,g.options.powerGuard);}
+    bool healthPass(int temp,bool force){
+        if(!active)return true;
+        auto &h=s.assist.health;
+        const auto now=mono();
+        if(!force && loop.lastGuard && now>=loop.lastGuard && now-loop.lastGuard<400*adapt::ms &&
+           temp>=100 && temp<410 && level==0)return h.good();
+        const auto old=h.why;
+        h=healthNow(temp);loop.lastGuard=now;
+        if(old!=h.why && (!loop.lastGuardLog || now-loop.lastGuardLog>=3*S)){
+            r.event("guard",s,"status="+h.why+"; psi10="+num(h.psi));loop.lastGuardLog=now;
+        }
+        return h.good();
+    }
+    void finishReview(bool valid){
+        auto &rev=loop.review;if(!rev.active())return;
+        rev.finish(valid);
+        auto &a=s.assist;
+        a.review=rev.blocked()?"suppressed":rev.result;
+        a.evaluated=rev.evaluated;a.improved=rev.improved;
+        r.event("rescue",s,"result="+rev.result+"; sampled="+std::to_string(rev.evaluated)+
+            "; improved="+std::to_string(rev.improved)+"; blocked="+(rev.blocked()?"yes":"no"));
+    }
+    void collectReview(const sfas_frame_batch &b,int main){
+        auto &rev=loop.review;
+        if(!rev.active()||rev.prime<0||size_t(rev.prime)>=v.size())return;
+        const auto &limit=ledger.v[rev.prime].last;
+        bool proof=false;
+        for(const auto cpu:v[rev.prime].online){
+            sfas_freq_sample x{};
+            const auto rc=sfas_freq_read(d.m,cpu,&x,&d.err);
+            if(rc==SFAS_PROBE_NO_EVENT)continue;
+            if(rc!=SFAS_PROBE_OK){rev.invalid=true;break;}
+            if(x.count && x.timestamp_ns>uint64_t(rev.since) && x.timestamp_ns<=uint64_t(std::min(rev.until,mono())) &&
+               x.khz>=limit.lo && x.khz<=limit.hi)proof=true;
+        }
+        rev.add(b,main,s.assist.target,proof);
+    }
     void pauseAssist(){
         if(!g.features)return;
         loop.breakWindow();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
-        s.assist.pid=s.assist.share=NAN;s.assist.main=-1;
+        loop.unlearn();s.assist.pid=s.assist.share=NAN;s.assist.main=-1;s.assist.cadence="unknown";
         if(g.features&QueueFrames){
             if(loop.queue.q)loop.queue.attempted=false;
             loop.queue.close(s.assist,"waiting");
@@ -38,7 +76,9 @@
             if(!sameGeneration()||!enabled())return fail("assist_evidence_lost");
         }
         if(!returning){
-            const auto fresh=meter.sample();const auto now=mono();
+            const auto fresh=meter.sample();
+            if(!healthPass(fresh.temp,true))return fail("guard_blocked");
+            const auto now=mono();
             if(level!=0||fresh.temp<0||fresh.temp>=410||baseTemp<0||std::abs(baseTemp-fresh.temp)>25||
                !loop.proofAt||now<loop.proofAt||now-loop.proofAt>950*adapt::ms ||
                now<loop.last||now-loop.last>700*adapt::ms||!adapt::reportFor(d,dom,ledger.v[axis].last,now))
@@ -60,12 +100,13 @@
             std::to_string(before.hi)+" -> "+std::to_string(to.lo)+".."+std::to_string(to.hi)+" kHz");
         return true;
     }
-    bool unwindDynamic(){
+    bool unwindDynamic(bool complete=false){
         if(loop.control.inPulse()){
             loop.control.restore(mono());loop.breakWindow();
         }
         for(size_t i=0;i<v.size();i++)if(ledger.v[i].last!=v[i].base)
             if(!dynamicApply(int(i),v[i].base,"recover"))return false;
+        finishReview(complete);
         return true;
     }
     void sampleLeader(int64_t now){
@@ -92,13 +133,14 @@
         if(!sameGeneration()){
             if(narrowed || (loop.pid&&s.identity.confirmed(bootNs())))return fail("assist_evidence_lost");
             loop.residency={};loop.leader.clear();loop.proofAt=0;loop.breakWindow();
-            a.pid=a.share=NAN;a.main=-1;a.action="waiting";return true;
+            loop.unlearn();a.health={"no_evidence",NAN};loop.lastGuard=0;
+            a.pid=a.share=NAN;a.main=-1;a.action="waiting";a.cadence="unknown";return true;
         }
-        const bool cool=level==0 && temp>=0 && temp<410;
-        if(c.inPulse() && (now>=c.until||!cool)){
-            auto back=c.restore(now);
-            if(!dynamicApply(back.index,back.pair,back.action))return false;
-            loop.breakWindow();return true;
+        const bool cool=healthPass(temp,false);
+        if(!cool){
+            if(narrowed && !unwindDynamic())return false;
+            loop.breakWindow();loop.unlearn();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
+            a.pid=a.share=NAN;a.main=-1;a.cadence="unknown";a.action="waiting";return true;
         }
         const int prior=loop.leader.index;
         sampleLeader(now);
@@ -107,18 +149,27 @@
         if(narrowed && (prior!=j || !cool || !loop.proofAt || now-loop.proofAt>950*adapt::ms)){
             loop.breakWindow();return unwindDynamic();
         }
+        if(c.inPulse()){
+            collectReview(b,j);
+            if(now>=c.until)return unwindDynamic(true);
+            a.action="rescue";return true;
+        }
         const auto pulse=loop.take(b,after);
         if(!pulse)return true;
         const auto &p=*pulse;
-        if(!p.seconds){a.action="waiting";a.pid=NAN;loop.breakWindow();return !narrowed||unwindDynamic();}
+        a.cadence=!p.cadence?"unknown":p.fractional?"fractional":"uniform";
+        if(!p.seconds){a.action="waiting";a.pid=NAN;loop.breakWindow();loop.unlearn();return !narrowed||unwindDynamic();}
         if((g.features&AutoGear) && loop.gear.update(p,now,!narrowed&&cool)){
             if(narrowed && !unwindDynamic())return false;
             a.target=loop.gear.target;a.changes=loop.gear.changes;
+            loop.unlearn();loop.trusted=p.cadence==a.target;
+            a.working=adapt::goals(a.target,g.low,refPeriod,g.options);
             r.event("gear",s,"requested="+std::to_string(g.target)+"; effective="+std::to_string(a.target));
             loop.breakWindow();a.pid=NAN;a.action=active?"learning":"observe";
             s.avg=s.low=s.medianMs=s.latePct=NAN;s.frames=0;
             s.pacingKind="unknown";s.quarters=-1;invalidateEnergy();clearWindow(mono());return true;
         }
+        loop.cadenceVote(p);
         if(j<0 || !loop.proofAt || now-loop.proofAt>950*adapt::ms || !cool){
             a.action=active?"waiting":"observe";a.pid=NAN;c.resetVotes();return !narrowed||unwindDynamic();
         }
@@ -134,7 +185,12 @@
         if(narrowed && !c.inPulse() && (g.features&AutoGear) && a.target<g.target && p.fps>a.target*1.10){
             c.resetVotes();return unwindDynamic();
         }
-        auto pick=c.decide(p,a.target,g.low,j,q,primeShare,khz,khz!=0,now,v,limits);
+        // In auto mode a run of ambiguous frames at entry is NOT evidence
+        // of a deficit against the configured ceiling. Learn a real cadence first.
+        const bool known=!(g.features&AutoGear)||loop.trusted;
+        if(!known){c.resetVotes();a.pid=NAN;a.action=active?"learning":"observe";return true;}
+        if(loop.review.blocked()||!active)primeShare=0;
+        auto pick=c.decide(p,a.target,g.low,j,q,primeShare,khz,khz!=0,now,v,limits,g.options,refPeriod);
         a.pid=c.pid.seeded?c.pid.output:NAN;
         if(!active){
             if(c.inPulse())c.restore(now);
@@ -143,5 +199,10 @@
         a.action=pick.action;
         if(pick.index<0)return true;
         if(pick.action=="rescue" && narrowed){c.restore(now);return unwindDynamic();}
-        return dynamicApply(pick.index,pick.pair,pick.action);
+        if(!dynamicApply(pick.index,pick.pair,pick.action))return false;
+        if(pick.action=="rescue"){
+            loop.review.start(p,j,pick.index,a.target,c.until-550*adapt::ms,c.until);
+            a.review="pending";
+        }
+        return true;
     }

@@ -1,6 +1,6 @@
 id=ktwo_smartfas
 name=Smart FAS · 游戏帧率调频
-version=0.9.0-preview9
-versionCode=1009
+version=0.10.0-preview10
+versionCode=1010
 author=Ktwo
-description=按游戏选用 PID 动态调频、CPCS 主簇、超大核救火、自动帧率换挡与 eBPF 提交观测；保留双目标搜索和能效复核。增强默认关闭。
+description=动态保护线统一、自动 1% Low、高刷节奏修正、三种控制风格、压力与电量保护、救火复核；节点身份与恢复账本加固。增强默认关闭。
