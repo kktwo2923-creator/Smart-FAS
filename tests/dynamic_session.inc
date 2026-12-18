@@ -30,7 +30,7 @@ static void play(const Str& dir,int variant){
     const auto raw=encode(cfg);assert(atomic(dir+"/config",raw));
     Recorder log{dir};Ledger ledger(io,dir+"/owned","01234567-aaaa-bbbb-cccc-123456789012");
     GameSim s(dir,raw,ledger.boot,g,variant!=1,cfg.replay,log,ledger,nullptr);
-    s.meter=Meter(dir+"/battery",dir+"/missing");s.sysRoot=root;
+    anchor(s);s.meter=Meter(dir+"/battery",dir+"/missing");s.sysRoot=root;
     assert(s.prepare());assert(s.dynamicMode()==(variant!=2&&variant!=15));
     assert((s.tuner!=nullptr)==(variant==2||variant==15));
     if(variant!=2&&variant!=15)assert(s.loop.prime==1);
@@ -57,7 +57,17 @@ static void play(const Str& dir,int variant){
         if(variant==12 && i>=17)assert(atomic(dir+"/config",raw+"mode off\n"));
         if(variant==13 && i>=17)focused=false;
         const Pair x=ledger.v[0].last,y=ledger.v[1].last;
-        ok=s.step(b);
+        if(i==8&&variant==16)assert(atomic(io.path(6,false),"4000000\n"));
+        if(i==8&&variant==17){std::ofstream(io.path(6,false))<<"4000000\n";}
+        if(i==8&&variant==18)++s.s.identity.generation;
+        if(i==8&&variant==19)s.s.controlGate="overlay";
+        if(i==8&&variant==20)s.external=true;
+        if(i==17&&variant==21)s.external=true;
+        if(i==17&&variant==22){
+            assert(s.narrowed);b.dt_ns[2]+=50000000;
+            fixtureNow+=50000000;latestFrame=b.last_present_ns=mono();
+        }
+        s.s.identity.at=bootNs();ok=s.step(b);
         if(!ok)break;
         writes+=(x.lo!=ledger.v[0].last.lo)+(x.hi!=ledger.v[0].last.hi)+
                 (y.lo!=ledger.v[1].last.lo)+(y.hi!=ledger.v[1].last.hi);
@@ -85,7 +95,15 @@ static void play(const Str& dir,int variant){
                variant?"legacy":"dynamic",firstAt/1.e6,writes,(mono()-started)/1.e6,s.s.reason.c_str());
     }
     if(variant==15)assert(!s.s.assist.changes&&!s.s.assist.rescues&&s.s.assist.target==120);
+    if(variant==16)assert(!ok&&s.s.reason=="node_identity_changed"&&!writes);
+    if(variant==17)assert(s.rebased&&!rescued&&s.loop.prime==-1&&eased);
+    if(variant==18)assert(!ok&&s.s.reason=="assist_evidence_lost"&&!writes);
+    if(variant==19)assert(!ok&&s.s.reason=="foreground_unproven"&&!writes);
+    if(variant==20||variant==21)assert(!ok&&s.s.reason=="external_policy_change"&&(variant==20?!writes:eased));
+    if(variant==22)assert(ok&&s.s.fastReleases>=1&&log.journal.logs().find("fast_release")!=Str::npos);
     if(variant==0){
+        const auto events=log.journal.logs();
+        assert(events.find("session_begin")<events.find("control_ready")&&events.find("control_ready")<events.find("cpu_applied"));
         assert(ok&&eased&&rescued&&restored&&ended-began<=1200000000LL&&s.s.assist.changes==2);
         assert(writes<=7 && firstAt<=4500000000LL);
         const auto text=log.journal.logs();assert(text.find("\"event\":\"gear\"")!=Str::npos&&text.find("rescue policy6")!=Str::npos);
@@ -103,6 +121,6 @@ static void play(const Str& dir,int variant){
     if(variant==13||variant==14)assert(!ok&&eased&&!rescued&&s.s.reason=="foreground_or_driver_lost");
     assert(ledger.recover());Pair a,b;
     assert(io.get(0,a)&&io.get(6,b));
-    assert(a.lo==1000000&&a.hi==5000000&&b.hi==5000000&&b.lo==(variant==4?2000000:1000000));
+    assert(a.lo==1000000&&a.hi==5000000&&b.hi==((variant==16||variant==17)?4000000:5000000)&&b.lo==(variant==4?2000000:1000000));
     printf("dynamic=%d status=%s reason=%s restored-or-yielded\n",variant,ok?"ok":"released",s.s.reason.c_str());
 }

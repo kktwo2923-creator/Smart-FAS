@@ -56,11 +56,19 @@ extern "C" {
 }
 struct Sim: Session {
     using Session::Session;
+    bool external=false;
+    bool contended()const override{return external;}
+    adapt::Health healthNow(int temp)override{return temp==311&&level==0 ? adapt::Health{"ok",0}:adapt::Health{"thermal",0};}
     int heat = 0;
     Str readThermal()override {
         return "Thermal Status: " + std::to_string(heat) + "\nIsStatusOverride: false\nHAL Ready: true";
     }
 };
+static void anchor(Session &s){
+    auto &x=s.s;x.identity={"confirmed",s.g.pkg,uint32_t(getpid()),procStart(getpid()).value(),bootNs()};
+    x.frameStatus="ok";x.id="101-1";assert(x.tracking.bind(x.identity,bootNs()));
+    s.r.event("session_begin",x,"fixture");
+}
 static void one(const Str&dir, int scenario) {
     focused = true;
     fixtureNow += 10 * S;
@@ -94,7 +102,7 @@ static void one(const Str&dir, int scenario) {
     Recorder rec{dir};
     Ledger led(io, dir + "/owned", "eabc0000-abcd-1234-beef-123456789012");
     Sim s(dir,raw,led.boot,g,scenario!=1,cfg.replay,rec,led,nullptr);
-    s.sysRoot = root;
+    anchor(s);s.sysRoot = root;
     s.meter = Meter(dir + "/battery", dir + "/backlight");
     assert(s.prepare());
     int64_t present = fixtureNow;
@@ -139,7 +147,7 @@ static void one(const Str&dir, int scenario) {
         if (scenario == 4 && a.hi < 5000000) {
             std::ofstream(io.path(6, false)) << 4000000 << '\n';
         }
-        ok=s.step(batch);
+        s.s.identity.at=bootNs();ok=s.step(batch);
         if(s.firstChange){
             assert(ok&&s.s.applied>0&&s.s.checked>0&&s.ledger.validNow());
             ++appliedEdges;s.firstChange=false;
@@ -198,7 +206,7 @@ int main() {
     char d[] = "/tmp/sfas-sessions-XXXXXX";
     assert(mkdtemp(d));
     for(int i=0;i<14;i++)one(Str(d)+"/"+std::to_string(i),i);
-    for(int i=0;i<=15;i++)play(Str(d)+"/dynamic"+std::to_string(i),i);
+    for(int i=0;i<=22;i++)play(Str(d)+"/dynamic"+std::to_string(i),i);
     std::filesystem::remove_all(d);
-    puts("PASS 14 legacy + 15 dynamic + 1 paired default session replays (not phone FPS/energy)");
+    puts("PASS 14 legacy + 22 dynamic + 1 paired default session replays (not phone FPS/energy)");
 }

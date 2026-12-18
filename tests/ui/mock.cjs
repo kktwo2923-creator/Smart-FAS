@@ -16,6 +16,7 @@ function page(t,kind='modern',games=[]){
     }
     if(op==='mode')cfg.mode=p;else if(op==='replay')cfg.replay=p==='1';
     else if(op==='cue')cfg.cue=p==='1';else if(op==='logs')v=mock.logs;
+    else if(op==='hud'){assert.equal(cfg.hud_api,1);assert.match(s,/^hud [01]$/);cfg.hud=p==='1';}
     else if(op==='set'){const g=cfg.games.find(g=>g.pkg===p);if(g)Object.assign(g,{target:+a,low:+l,objective:objective??g.objective});else cfg.games.push({pkg:p,target:+a,low:+l,objective:objective??'power'});}
     else if(op==='del'){cfg.games=cfg.games.filter(g=>g.pkg!==p);if(!cfg.games.length)cfg.mode='off';}
     else if(op==='status')v=mock.status;else assert.equal(op,'config');
@@ -247,4 +248,101 @@ test('P10：高级设置越界和畸形回执拒绝',async t=>{
  const {w,click,cfg,calls,mock}=page(t);cfg.adaptive_api=1;cfg.enhanced_api=1;cfg.games=[{pkg:'com.game',target:60,low:5,objective:'power',features:1,auto_low:false,margin_x10:0,trim_pm:0,style:'balanced',power_guard:true}];await click('connect');
  for(const x of [31,-1,2.5])await assert.rejects(()=>w.SmartFAS.read('set','com.game',60,5,'power',1,0,x,0,'balanced',1));
  mock.override={errno:0,stdout:JSON.stringify({...cfg,games:[{...cfg.games[0],margin_x10:31}]})};await assert.rejects(()=>w.SmartFAS.read('config'));
+});
+
+
+for(const bridge of ['modern','old'])test(`P10 HUD R1 ${bridge}：双字段握手，独立写入不串改其他草稿`,async t=>{
+  const {w,$,cfg,calls,click,set,submit}=page(t,bridge,[{pkg:'com.game',target:60,low:45}]);
+  const read=(...args)=>w.SmartFAS.read('hud',...args);
+  await assert.rejects(()=>read(1));await click('connect');
+  assert.ok($('hudSettings').hidden&&$('hud').disabled&&$('saveHud').disabled);
+  await assert.rejects(()=>read(1));await click('saveHud');assert.deepEqual(calls,['config','status']);
+  Object.assign(cfg,{hud_api:1,hud:false});await click('connect');
+  assert.ok(!$('hudSettings').hidden&&!$('hud').checked&&$('saveHud').disabled);
+  for(const args of [[],[1,0],['1'],[true],[2],['0;id']])await assert.rejects(()=>read(...args));
+  await click('hud');set('mode','control');set('replay','1');await click('cue');
+  assert.equal(calls.length,4);assert.match($('savedSettings').textContent,/浮条兼容已关闭/);
+  await click('saveCue');assert.equal(calls.at(-1),'cue 0');assert.ok($('hud').checked&&!$('saveHud').disabled);
+  await click('cue');$('games').querySelector('button').click();set('avg','90');await click('saveHud');
+  assert.deepEqual(calls.slice(4),['cue 0','hud 1']);assert.equal(cfg.hud,true);assert.equal(cfg.mode,'off');
+  assert.equal($('mode').value,'control');assert.equal($('replay').value,'1');assert.ok($('cue').checked);
+  assert.equal($('avg').value,'90');assert.equal(cfg.games[0].target,60);assert.ok($('saveHud').disabled);
+  await submit('com.game','90','45');assert.equal(calls.at(-1),'set com.game 90 45 power');assert.equal(cfg.hud,true);
+  await click('hud');await click('saveHud');assert.equal(calls.at(-1),'hud 0');assert.equal(cfg.hud,false);
+});
+test('P10 HUD R1：拒绝残缺握手、版本漂移和串改游戏的回执',async t=>{
+  const {w,cfg,calls,mock}=page(t);const api=w.SmartFAS;
+  const reply=extra=>{mock.override={errno:0,stdout:JSON.stringify({...cfg,...extra})};};
+  for(const bad of [{hud:true},{hud_api:1},{hud_api:'1',hud:true},{hud_api:1,hud:0}]){
+    reply(bad);await assert.rejects(()=>api.read('config'));await assert.rejects(()=>api.read('hud',1));
+  }
+  for(const bad of [{hud_api:undefined,hud:undefined},{games:[{pkg:'com.game',target:60,low:40}]}]){
+    Object.assign(cfg,{hud_api:1,hud:false});mock.override=null;await api.read('config');
+    reply({hud:true,...bad});await assert.rejects(()=>api.read('hud',1),/回执/);
+    await assert.rejects(()=>api.read('hud',1));
+  }
+  assert.equal(calls.filter(x=>x==='hud 1').length,2);
+});
+test('P10 HUD R1：回执值相反时锁定，重读不自动重发也不丢游戏高级草稿',async t=>{
+  const {$,cfg,calls,mock,click,set}=page(t);
+  Object.assign(cfg,{hud_api:1,hud:false,adaptive_api:1,enhanced_api:1});await click('connect');
+  set('pkg','com.test');set('margin','1.2');await click('cue');await click('hud');
+  mock.override={errno:0,stdout:JSON.stringify(cfg)};await click('saveHud');
+  assert.match($('linkNote').textContent,/重读.*回执/);assert.ok($('saveHud').disabled&&$('saveMode').disabled);
+  mock.override=null;cfg.hud=false;await click('connect');
+  assert.equal($('margin').value,'1.2');assert.equal($('pkg').value,'com.test');assert.equal($('cue').checked,false);
+  assert.match($('savedSettings').textContent,/浮条兼容已关闭/);assert.ok($('hud').checked&&!$('saveHud').disabled);
+  assert.deepEqual(calls,['config','status','hud 1','config','status']);
+});
+test('P10 HUD R1：阻断、工具层放行、差异回读分列，过期清空',async t=>{
+  const {$,cfg,mock,click}=page(t);Object.assign(cfg,{hud_api:1,hud:true});
+  const current={state:'tuning',service_alive:true,status_age_ms:30,foreground_recognized:true,control_gate:'clear',
+    hud_enabled:true,hud_passed:true,hud_layers:2,hud_reason:'verified',control_wait:'pressure',effective:false,applied_bound_count:0};
+  await click('connect');await click('statusTab');
+  async function check(extra){mock.status={...current,...extra};await click('refresh');}
+  await check({control_gate:'overlay',hud_passed:false,hud_reason:'unknown_layer'});
+  assert.equal($('effective').textContent,'仅观察');assert.match($('hudNote').textContent,/未知浮层/);assert.ok($('controlWait').hidden);
+  await check({});assert.match($('controlGate').textContent,/已核验的工具层/);assert.match($('hudNote').textContent,/浮层 2 层/);
+  assert.match($('controlWait').textContent,/系统压力/);assert.equal($('effective').textContent,'未生效');
+  await check({effective:true});assert.equal($('effective').textContent,'未确认');
+  await check({effective:true,applied_bound_count:2,control_wait:'none'});assert.equal($('effective').textContent,'已生效');assert.ok($('controlWait').hidden);
+  for(const extra of [{state:'stale'},{reason:'snapshot_stale'},{service_alive:false},{state:'released'},{status_age_ms:2001},{status_age_ms:null}]){
+    await check(extra);assert.equal($('hudNote').textContent,'');assert.equal($('controlWait').textContent,'');
+    assert.doesNotMatch($('controlGate').textContent,/工具层/);
+  }
+  for(const bad of [{hud_enabled:1},{hud_passed:'true'},{hud_reason:'other'},{hud_layers:17},{hud_layers:0.5},{control_wait:'unknown'}]){
+    await check(bad);assert.match($('snapshot').textContent,/格式不符/);assert.equal($('effective').textContent,'未确认');
+  }
+});
+test('P10 HUD R1：v6 与高级游戏设置互不夹带，关闭兼容不重置保护值',async t=>{
+  const {$,cfg,calls,click,submit}=page(t);
+  const game={pkg:'com.game',target:90,low:60,objective:'efficiency',features:3,auto_low:true,margin_x10:12,trim_pm:-4,style:'sport',power_guard:true};
+  Object.assign(cfg,{hud_api:1,hud:true,adaptive_api:1,enhanced_api:1,games:[{...game}]});
+  await click('connect');assert.ok($('hud').checked&&$('saveHud').disabled);
+  $('games').querySelector('button').click();await click('hud');await submit('com.game','90','60');
+  assert.equal(calls.at(-1),'set com.game 90 60 efficiency 3 1 12 -4 sport 1');assert.equal(cfg.hud,true);
+  assert.ok(!$('hud').checked&&!$('saveHud').disabled);await click('saveHud');
+  assert.equal(calls.at(-1),'hud 0');assert.equal(cfg.hud,false);assert.deepEqual(cfg.games,[game]);
+});
+
+test('P11：旧进程不能冒充运行，提交不等于控制，快环记录只在有效期内显示',async t=>{
+  const {$,mock,click}=page(t);await click('connect');await click('statusTab');
+  const live={state:'tuning',phase:'adaptive',features:3,tracking_state:'tracking',tracking_intervals:11,queue_fresh:true,present_fresh:true,
+    worker_image:'current',worker_pid:81,control_gate:'clear',service_alive:true,status_age_ms:31,applied_bound_count:0,effective:false,
+    fast_signal:'five',fast_five_ratio:1.24,fast_single_ratio:1.43,fast_releases:1};
+  const check=async extra=>{mock.status={...live,...extra};await click('refresh');};
+  await check({worker_image:'replaced',service_alive:false});assert.match($('serviceLive').textContent,/旧进程/);
+  await check({control_gate:'overlay'});assert.match($('hudNote').textContent,/正在跟踪/);assert.equal($('effective').textContent,'仅观察');
+  await check({tracking_state:'control_ready'});assert.equal($('effective').textContent,'控制就绪');assert.match($('facts').textContent,/五帧超预算/);
+  await check({tracking_state:'effective',applied_bound_count:1,effective:true});assert.equal($('effective').textContent,'已生效');
+  await check({tracking_state:'tracking',applied_bound_count:1,effective:true});assert.equal($('effective').textContent,'未确认');
+  await check({status_age_ms:2001});assert.equal($('hudNote').textContent,'');assert.doesNotMatch($('facts').textContent,/五帧超预算/);
+  for(const bad of [{tracking_state:'bad'},{worker_pid:-1},{queue_fresh:0},{fast_releases:-2},{fast_five_ratio:'x'}]){
+    await check(bad);assert.match($('snapshot').textContent,/格式不符/);
+  }
+});
+test('P11：日志兼容四类新证据',async t=>{
+  const {$,mock,click}=page(t);mock.logs={available:true,events:['tracking','control_ready','fast_release','rebase'].map(v=>logEvent(v))};
+  await click('connect');await click('logsTab');await click('refreshLogs');assert.doesNotMatch($('logsNote').textContent,/格式不符/);
+  assert.match($('logsPanel').textContent,/通过调频前置检查/);
 });

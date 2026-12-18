@@ -2,4 +2,4 @@ Smart FAS (Ktwo), 0.10.0-preview10. The optional presentation-driven PID control
 
 Conceptual baseline: local FreqCap/dore basic frame-time feedback and scoped gaming ownership (freqcap-stack 5646db76fb6a891ec7a10216116c01916d69c6d0), Kin AutoFas (b1433a2). This preview is an independent implementation, not a repackaged fas-rs, Kin, FreqCap or game executable. There is no external FAS process or legacy per-second FPS feed. Frame timing source: AOSP SurfaceFlinger FrameTracker actualPresent (column 2) for a matched game SurfaceView layer. Topology: Linux CPUFreq ABI; frequency reports: Linux power:cpu_frequency tracepoint.
 
-The Alpine build links musl (MIT; copyright musl contributors), GCC libstdc++ and libgcc (GCC Runtime Library Exception 3.1 applies), and the Linux system UAPI. It does not include libbpf or any proprietary vendor library. See the source archive's notices/ for license texts as supplied by the local toolchain.
+This build uses Android NDK r27c, static Bionic and LLVM libc++ (Android 30, AArch64). See the included notices. GCC and musl notices are retained for the alternative Alpine build only. No additional runtime download is needed.

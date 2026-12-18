@@ -68,8 +68,8 @@ struct Queue {
     std::unique_ptr<sfas_queue,decltype(&sfas_queue_close)> q{nullptr,sfas_queue_close};
     SubmitRate rate;
     uint64_t generation=0; uint32_t pid=0;
-    bool attempted=false;
-    void close(Stats &a,const Str &why){q.reset();rate={};a.resetRate();a.queue=why;}
+    bool attempted=false; int64_t latest=0;
+    void close(Stats &a,const Str &why){q.reset();latest=0;rate={};a.resetRate();a.queue=why;}
     void poll(const AppEvidence &app,const Str &pkg,const sfas_frame_batch &b,Stats &a){
         if(!app.confirmed(bootNs()) || app.pkg!=pkg){
             if(q)attempted=false; // allow a fresh anchor after a temporary WMS miss
@@ -87,7 +87,11 @@ struct Queue {
         }
         sfas_queue_sample current{};
         if(int rc=sfas_queue_read(q.get(),&current)){close(a,sfas_queue_status(rc));return;}
-        rate.feed(current,mono(),b,a);
+        const auto now=mono();
+        latest=current.count && current.last_ns>0 && current.last_ns<=uint64_t(now) &&
+            uint64_t(now)-current.last_ns<=350*ms ? int64_t(current.last_ns):0;
+        if(!b.n){rate={};a.resetRate();a.queue=latest?"attached":"waiting";return;}
+        rate.feed(current,now,b,a);
     }
 };
 inline uint32_t reportFor(Device& d,const Domain &dom,const Pair &allowed,int64_t now){

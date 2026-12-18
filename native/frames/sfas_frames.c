@@ -19,7 +19,7 @@
 #define CAP (512u*1024u)
 
 typedef struct { char pkg[SFAS_PKG_CAP], cls[COMPONENT], win[17], act[17], user[12]; } focus;
-struct sfas_frames { focus f; char layer[SFAS_LAYER_CAP]; int64_t anchor, period, hist[HISTORY]; size_t nh, head; int rearm, scope; };
+struct sfas_frames { focus f; char layer[SFAS_LAYER_CAP]; int64_t anchor, period, hist[HISTORY]; size_t nh, head; int rearm, scope; sfas_hud permit; sfas_foreground proof; };
 static int alpha(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');}
 static int digit(char c){return c>='0'&&c<='9';}
 static int hexch(char c){return digit(c)||(c>='a'&&c<='f')||(c>='A'&&c<='F');}
@@ -92,7 +92,8 @@ static int rect(const char *line,const char *key,long v[4]){
     return *s==']'&&(!s[1]||white(s[1]));
 }
 static int is_point(const long r[4]){return r[0]==r[2]&&r[1]==r[3];}
-/* Z-ordered visible blocks. The sole exception above the app: an inactive
+#include "sfas_hud.inc"
+/* Strict baseline for all modes. Z-ordered visible blocks. The sole exception above the app: an inactive
  * ACCESSIBILITY_OVERLAY with BOTH input-blocking flags and a proven 0x0
  * layout, 0x0 request and 0x0 current+previous WMS frame. Never skip bars,
  * panels, an IME, or any positive-area overlay, even a trusted system one. */
@@ -182,7 +183,7 @@ static int number(const char **in,int64_t *v){
     *in=s;*v=n;return 1;
 }
 static void seed(sfas_frames *s,const focus *f,const char *layer,int64_t period,int64_t t){
-    memset(s,0,sizeof(*s));s->f=*f;strcpy(s->layer,layer);s->period=period;s->anchor=t;
+    sfas_frames_reset(s);s->f=*f;strcpy(s->layer,layer);s->period=period;s->anchor=t;
 }
 static int cmp_ns(const void *a,const void *b){int64_t x=*(const int64_t *)a,y=*(const int64_t *)b;return (x>y)-(x<y);}
 /* Chronological AOSP FrameTracker order. Never sort an out-of-order dump into
@@ -243,11 +244,22 @@ static sfas_fstatus read_display(char *buf,const char *const *allow,size_t n,foc
     if(!run("window","displays",NULL,buf,CAP,end))return SFAS_F_IO;
     return display(buf,allow,n,f);
 }
-static sfas_fstatus guard(char *buf,const char *const *allow,size_t n,focus *f,int64_t end,sfas_foreground *out){
+static sfas_fstatus guard(char *buf,const char *const *allow,size_t n,focus *f,int64_t end,sfas_foreground *out,const sfas_hud *h){
+    if(out){out->hud_enabled=h&&h->enabled;strcpy(out->hud_reason,"none");}
     sfas_fstatus r=read_display(buf,allow,n,f,end);if(r!=SFAS_F_OK)return r;
     if(out)strcpy(out->pkg,f->pkg);
     if(!run("window","visible",NULL,buf,CAP,end))return SFAS_F_IO;
-    const enum visibility vis=visible_grade(buf,f,0);
+    // Always evaluate the strict parser first. A secondary pass may ONLY
+    // promote its readable, non-modal result, never a malformed/panel window.
+    char *raw=h&&h->pid?strdup(buf):NULL;
+    enum visibility vis=visible_grade(buf,f,0);
+    if(vis==VIS_OVERLAY && out){
+        const char *why=raw?hud_decide(raw,f,h,&out->hud_layers):h&&h->enabled?"identity":"strict";
+        if(!why && h && h->enabled==1){vis=VIS_CLEAR;out->hud_passed=1;why="verified";}
+        strcpy(out->hud_reason,why?why:"eligible");
+    }else if(out&&vis==VIS_PANEL)strcpy(out->hud_reason,"modal");
+    else if(out&&vis==VIS_INVALID)strcpy(out->hud_reason,"incomplete");
+    free(raw);
     if(vis==VIS_INVALID)return SFAS_F_UNKNOWN;
     if(out){
         out->gate=vis==VIS_CLEAR?SFAS_GATE_CLEAR:SFAS_GATE_OVERLAY;
@@ -256,20 +268,44 @@ static sfas_fstatus guard(char *buf,const char *const *allow,size_t n,focus *f,i
     return vis==VIS_CLEAR?SFAS_F_OK:SFAS_F_OVERLAY;
 }
 sfas_frames *sfas_frames_new(void){return calloc(1,sizeof(sfas_frames));}
-void sfas_frames_reset(sfas_frames *s){if(s)memset(s,0,sizeof(*s));}
+void sfas_frames_reset(sfas_frames *s){
+    if(s){sfas_hud h=s->permit;memset(s,0,sizeof(*s));s->permit=h;}
+}
+void sfas_frames_set_hud(sfas_frames *s,const sfas_hud *policy){
+    if(!s)return;
+    sfas_hud next={0};if(policy&&memchr(policy->pkg,0,sizeof policy->pkg))next=*policy;
+    const sfas_hud *p=&s->permit;
+    if(p->enabled!=next.enabled||p->pid!=next.pid||p->birth!=next.birth||strcmp(p->pkg,next.pkg)||
+       p->scene_uid!=next.scene_uid||p->games_uid!=next.games_uid||p->sysui_uid!=next.sysui_uid||p->sidebar_uid!=next.sidebar_uid)
+        sfas_frames_reset(s);
+    s->permit=next;
+}
+void sfas_frames_last_guard(const sfas_frames *s,sfas_foreground *out){
+    if(out){if(s)*out=s->proof;else memset(out,0,sizeof(*out));}
+}
+sfas_fstatus sfas_frames_recheck(sfas_frames *s,const char *pkg){
+    if(!s||!pkg||!s->anchor||(s->scope!=0&&s->scope!=3)||strcmp(s->f.pkg,pkg))return SFAS_F_UNKNOWN;
+    const char *allow[]={pkg};focus f={0};sfas_foreground result={0};
+    int64_t start=mono();char *buf=malloc(CAP);if(!buf)return SFAS_F_IO;
+    sfas_fstatus r=guard(buf,allow,1,&f,start+300*MS,&result,&s->permit);free(buf);
+    int64_t now=mono();if(r!=SFAS_F_OK)return r;
+    if(start<=0||now<start||now>start+300*MS||!same_win(&f,&s->f)||strcmp(f.act,s->f.act)||
+       (s->scope==3)!=result.hud_passed || (result.hud_passed && (now<s->anchor || now-s->anchor>MAX_AGE)))return SFAS_F_UNKNOWN;
+    return SFAS_F_OK;
+}
 void sfas_frames_rearm(sfas_frames *s){if(s&&s->anchor)s->rearm=1;}
 void sfas_frames_free(sfas_frames *s){free(s);}
 sfas_fstatus sfas_frames_guard(const char *const *allow,size_t n,char pkg[SFAS_PKG_CAP]){
     if(!pkg)return SFAS_F_UNKNOWN;
     *pkg=0;if(!n||!allow)return SFAS_F_DENIED;char *buf=malloc(CAP);if(!buf)return SFAS_F_IO;
-    focus f={0};sfas_fstatus r=guard(buf,allow,n,&f,mono()+300*MS,NULL);free(buf);if(r==SFAS_F_OK)strcpy(pkg,f.pkg);return r;
+    focus f={0};sfas_fstatus r=guard(buf,allow,n,&f,mono()+300*MS,NULL,NULL);free(buf);if(r==SFAS_F_OK)strcpy(pkg,f.pkg);return r;
 }
 sfas_fstatus sfas_frames_inspect(const char *const *allow,size_t n,sfas_foreground *out){
     if(!out)return SFAS_F_UNKNOWN;
     memset(out,0,sizeof(*out));
     if(!allow||!n)return SFAS_F_DENIED;
     char *buf=malloc(CAP);if(!buf)return SFAS_F_IO;
-    focus f={0};const sfas_fstatus r=guard(buf,allow,n,&f,mono()+300*MS,out);
+    focus f={0};const sfas_fstatus r=guard(buf,allow,n,&f,mono()+300*MS,out,NULL);
     free(buf);return r;
 }
 unsigned sfas_frames_delay_ms(const sfas_frames *s){return s&&s->period>0&&s->period<=10*MS?100u:200u;}
@@ -306,7 +342,7 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
      * display period, or a failed guard. This saves a WMS dump per hot poll. */
     if(s->anchor&&allowed(s->f.pkg,allow,n)){a=s->f;leading_scope=s->scope;}
     else if(acquire){
-        r=guard(buf,allow,n,&a,now+300*MS,&proof);
+        r=guard(buf,allow,n,&a,now+300*MS,&proof,&s->permit);
         if(r==SFAS_F_OK&&allowed(a.pkg,defer,ndefer))r=SFAS_F_DEFERRED;
         if(r!=SFAS_F_OK&&!(r==SFAS_F_OVERLAY&&proof.frame_readable)){
             if(fg&&(r==SFAS_F_OVERLAY||r==SFAS_F_DEFERRED))*fg=proof;
@@ -315,7 +351,7 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
         /* Use the leading WMS read to select the layer. Keep its old budget
          * separate from the frame-read/post-check budget on cold entry. */
         now=mono();if(now<=0){r=SFAS_F_IO;goto done;}end=now+420*MS;
-        leading_scope=proof.gate==SFAS_GATE_OVERLAY?2:0;
+        leading_scope=proof.gate==SFAS_GATE_OVERLAY?2:proof.hud_passed?3:0;
     }else{
         if(!run("window","displays",NULL,buf,CAP,end)){r=SFAS_F_IO;goto done;}
         r=display(buf,allow,n,&a);if(r!=SFAS_F_OK)goto done;
@@ -333,7 +369,7 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
     /* With only an old anchor, still obtain current WMS evidence on an SF
      * failure for diagnostics. There is no fallback to the old snapshot. */
     memset(&proof,0,sizeof(proof));
-    r=guard(buf,allow,n,&b,end,&proof);
+    r=guard(buf,allow,n,&b,end,&proof,&s->permit);
     if(r==SFAS_F_DENIED&&left_app){
         now=mono();
         if(now>0&&now<=end&&*b.pkg)*left_app=1;
@@ -345,7 +381,7 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
     now=mono();if(now<=0||now>end){if(acquire&&fg)memset(fg,0,sizeof(*fg));r=SFAS_F_IO;goto done;}
     if(acquire&&proof.gate==SFAS_GATE_CLEAR&&allowed(b.pkg,defer,ndefer)){r=SFAS_F_DEFERRED;goto done;}
     if(source!=SFAS_F_OK){r=source;goto done;}
-    const int scope=proof.gate==SFAS_GATE_OVERLAY?2:mode==FRAME_OBSERVE?1:0;
+    const int scope=proof.gate==SFAS_GATE_OVERLAY?2:mode==FRAME_OBSERVE?1:proof.hud_passed?3:0;
     /* When the post-check finds a different visibility scope, even the
      * last fence in this reply may predate the transition. A cold read must
      * prove the new scope on both sides before it can seed a new anchor. */
@@ -357,6 +393,7 @@ static sfas_fstatus poll_frames(sfas_frames *s,const char *const *allow,size_t n
  done:
     free(buf);
     if(!keep){memset(out,0,sizeof(*out));sfas_frames_reset(s);}
+    s->proof=proof;
     return r;
 }
 sfas_fstatus sfas_frames_poll(sfas_frames *s,const char *const *allow,size_t n,sfas_frame_batch *out){

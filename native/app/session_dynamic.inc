@@ -9,7 +9,7 @@
     virtual bool sampleTasks(adapt::Tasks& out){return adapt::Residency::scan(loop.pid,loop.generation,v,out);}
     virtual adapt::Health healthNow(int temp){return adapt::readHealth(meter.bat,temp,level,g.options.powerGuard);}
     bool healthPass(int temp,bool force){
-        if(!active)return true;
+        if(!active){s.controlWait="observe";return true;}
         auto &h=s.assist.health;
         const auto now=mono();
         if(!force && loop.lastGuard && now>=loop.lastGuard && now-loop.lastGuard<400*adapt::ms &&
@@ -47,7 +47,7 @@
     }
     void pauseAssist(){
         if(!g.features)return;
-        loop.breakWindow();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
+        s.fast.clear();loop.breakWindow();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
         loop.unlearn();s.assist.pid=s.assist.share=NAN;s.assist.main=-1;s.assist.cadence="unknown";
         if(g.features&QueueFrames){
             if(loop.queue.q)loop.queue.attempted=false;
@@ -91,6 +91,7 @@
         // original boot snapshot, readback and external-owner rules.
         s.assist.action=op;
         const auto before=ledger.v[axis].last;
+        if(!returning && !readyNow())return fail("assist_evidence_lost");
         if(!commitLimits(all,op!="rescue"))return false;
         if(op=="rescue"){
             loop.control.until=mono()+550*adapt::ms;
@@ -131,20 +132,37 @@
             loop.pid=s.identity.pid;loop.generation=s.identity.generation;
         }
         if(!sameGeneration()){
+            s.fast.clear();
             if(narrowed || (loop.pid&&s.identity.confirmed(bootNs())))return fail("assist_evidence_lost");
             loop.residency={};loop.leader.clear();loop.proofAt=0;loop.breakWindow();
-            loop.unlearn();a.health={"no_evidence",NAN};loop.lastGuard=0;
+            loop.unlearn();a.health={"no_evidence",NAN};loop.lastGuard=0;s.controlWait="no_evidence";
             a.pid=a.share=NAN;a.main=-1;a.action="waiting";a.cadence="unknown";return true;
         }
         const bool cool=healthPass(temp,false);
         if(!cool){
+            s.fast.clear();
             if(narrowed && !unwindDynamic())return false;
-            loop.breakWindow();loop.unlearn();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
+            s.controlWait=a.health.why;loop.breakWindow();loop.unlearn();loop.residency={};loop.leader.clear();loop.proofAt=loop.lastScan=0;
             a.pid=a.share=NAN;a.main=-1;a.cadence="unknown";a.action="waiting";return true;
+        }
+        if(active&&s.controlWait!="none")s.controlWait="stabilizing";
+        const bool locked=!(g.features&AutoGear)||loop.trusted;
+        // Fast loop is asymmetric: it can only relinquish a cap previously
+        // applied by this session, never raise a floor or acquire new bounds.
+        const bool pressure=locked && s.fast.feed(b,a.target,after,now);
+        if(!locked)s.fast.clear();
+        if(pressure&&!c.inPulse()){
+            c.run=0;
+            if(active&&narrowed){
+                if(!unwindDynamic())return false;
+                ++s.fastReleases;r.event("fast_release",s,"budget="+s.fast.reason+"; restored own cap");
+                c.resetVotes();c.lastChange=mono();loop.breakWindow();return true;
+            }
         }
         const int prior=loop.leader.index;
         sampleLeader(now);
         const int j=loop.leader.index;
+        if(j>=0&&v[j].opp.empty())return fail("external_policy_change");
         if(prior!=j)c.resetVotes();
         if(narrowed && (prior!=j || !cool || !loop.proofAt || now-loop.proofAt>950*adapt::ms)){
             loop.breakWindow();return unwindDynamic();
@@ -161,7 +179,7 @@
         if(!p.seconds){a.action="waiting";a.pid=NAN;loop.breakWindow();loop.unlearn();return !narrowed||unwindDynamic();}
         if((g.features&AutoGear) && loop.gear.update(p,now,!narrowed&&cool)){
             if(narrowed && !unwindDynamic())return false;
-            a.target=loop.gear.target;a.changes=loop.gear.changes;
+            s.fast.clear();a.target=loop.gear.target;a.changes=loop.gear.changes;
             loop.unlearn();loop.trusted=p.cadence==a.target;
             a.working=adapt::goals(a.target,g.low,refPeriod,g.options);
             r.event("gear",s,"requested="+std::to_string(g.target)+"; effective="+std::to_string(a.target));
@@ -171,7 +189,7 @@
         }
         loop.cadenceVote(p);
         if(j<0 || !loop.proofAt || now-loop.proofAt>950*adapt::ms || !cool){
-            a.action=active?"waiting":"observe";a.pid=NAN;c.resetVotes();return !narrowed||unwindDynamic();
+            s.controlWait=active?"residency":"observe";a.action=active?"waiting":"observe";a.pid=NAN;c.resetVotes();return !narrowed||unwindDynamic();
         }
         std::vector<Pair> limits;
         for(const auto &x:ledger.v)limits.push_back(x.last);
@@ -188,8 +206,11 @@
         // In auto mode a run of ambiguous frames at entry is NOT evidence
         // of a deficit against the configured ceiling. Learn a real cadence first.
         const bool known=!(g.features&AutoGear)||loop.trusted;
-        if(!known){c.resetVotes();a.pid=NAN;a.action=active?"learning":"observe";return true;}
+        if(!known){s.controlWait=active?"cadence":"observe";c.resetVotes();a.pid=NAN;a.action=active?"learning":"observe";return true;}
         if(loop.review.blocked()||!active)primeShare=0;
+        if(active&&khz&&v[j].opp.size()>=2&&driver(clock0)&&!readyNow())return fail("assist_evidence_lost");
+        // Suspend only *down* votes during the short post-spike hold.
+        if(s.fast.cooling(now))c.run=0;
         auto pick=c.decide(p,a.target,g.low,j,q,primeShare,khz,khz!=0,now,v,limits,g.options,refPeriod);
         a.pid=c.pid.seeded?c.pid.output:NAN;
         if(!active){
@@ -197,6 +218,7 @@
             a.action="observe";return true;
         }
         a.action=pick.action;
+        s.controlWait=narrowed?"none":!khz?"driver":v[j].opp.size()<2?"no_headroom":"tracking";
         if(pick.index<0)return true;
         if(pick.action=="rescue" && narrowed){c.restore(now);return unwindDynamic();}
         if(!dynamicApply(pick.index,pick.pair,pick.action))return false;

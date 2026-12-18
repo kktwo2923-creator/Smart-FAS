@@ -38,12 +38,15 @@ function lock(){
   $('advanced').hidden=!supported;$('adaptiveHint').hidden=supported;
   put('adaptiveHint',!cfg?'连接并读取配置后可查看支持的设置。':cfg.enhanced_api===1?'当前版本不支持动态高级设置。':'当前版本不支持游戏增强。');
   for(const id of ['autoLow','margin','trim','style','powerGuard','resetAdvanced'])$(id).disabled=no||!supported;
-  if(!supported)loadOptions();
+  if(cfg&&!supported)loadOptions();
   summarize();
   $('removeYes').disabled=no; $('removeNo').disabled=busy;
   $('saveMode').disabled=no||$('mode').value===cfg?.mode;
   $('saveReplay').disabled=no||$('replay').value===String(cfg?.replay);
   $('cue').disabled=no; $('saveCue').disabled=no||$('cue').checked===cfg?.cue;
+  $('hudSettings').hidden=cfg?.hud_api!==1;
+  $('hud').disabled=no||cfg.hud_api!==1;
+  $('saveHud').disabled=$('hud').disabled||$('hud').checked===cfg?.hud;
   for(const b of $('games').querySelectorAll('button')) b.disabled=no;
 }
 const maps={state:{not_started:'暂无运行快照',stale:'运行快照已过期',off:'已关闭',observe:'观察中',waiting:'等待游戏或样本',blocked:'条件未满足',tuning:'调校中',hold:'保持候选',released:'已释放',stopped:'已停止',idle:'空闲'},phase:{waiting_driver_events:'等待驱动事件',observation:'观察',baseline:'基线',coarse_down:'粗调上限',fine_up:'细调上限',floor_up:'调整下限',verify:'复核',recover:'恢复',cooldown:'冷却',hold:'保持',restore:'还原'},grade:{none:'尚无结论',fps_feasible:'仅确认帧率达标',measured_among_tested:'已测试候选中有可比的功耗实测'},reason:{no_active_profile:'模式关闭或无游戏配置',no_driver_events:'未取得驱动事件',baseline_fail:'基线未达标',thermal_limit:'达到温控阈值',budget:'已用完测试预算',target_not_confirmed:'尚未确认达标',session_closed:'会话结束'}};
@@ -72,7 +75,7 @@ Object.assign(maps.reason,{
 });
 maps.event={service_started:'守护已启动',service_stopped:'守护已停止',mode_changed:'调校模式变更',waiting:'等待运行条件',session_begin:'游戏会话开始',observe_ready:'已进入观察',cpu_applied:'CPU 频限读回确认',window:'帧窗记录',holding:'进入保持阶段',cue:'系统轻提示结果',session_end:'游戏会话结束',recovery:'频限恢复检查',assist:'动态调频辅助',gear:'自动帧率换挡'};
 Object.assign(maps.phase,{adaptive:'动态调频'});
-Object.assign(maps.event,{guard:'动态保护检查',rescue:'短时救火评估'});
+Object.assign(maps.event,{tracking:'开始只读跟踪',control_ready:'通过调频前置检查',fast_release:'帧预算告警，已归还自身上限',rebase:'排除外部变化的非主簇',guard:'动态保护检查',rescue:'短时救火评估'});
 Object.assign(maps.reason,{guard_blocked:'动态保护条件未满足',node_identity_changed:'频限节点身份已改变',unverified_journal:'频限恢复记录未通过核验'});
 maps.guard={ok:'保护条件满足',observe:'仅观察',charging:'正在充电',low_battery:'电量不高于 15%',battery_unknown:'电池状态未知',pressure:'系统压力过高',psi_unknown:'PSI 未确认',thermal:'温控限制',no_evidence:'证据不足',off:'未启用'};
 maps.rescue={none:'尚无评估',pending:'等待评估',improved:'观察到改善',neutral:'未见明显改善',unconfirmed:'未确认',suppressed:'已抑制'};
@@ -126,18 +129,66 @@ const gateLabel=gate=>{
   if(gate==='unconfirmed')return '未确认';
   return '未知';
 };
+const hudReasons={
+  strict:'严格模式，存在遮挡时仅观察',none:'未发现需要兼容的浮条',eligible:'发现可兼容的浮条，尚未放行',
+  verified:'工具层已核验',unknown_layer:'存在未知浮层',geometry:'浮层位置或大小不符合要求',modal:'存在抢焦点或模态窗口',
+  identity:'窗口身份无法核实',unstable:'窗口状态不稳定',incomplete:'浮层证据不完整'
+};
+const waitReasons={
+  observe:'当前为观察模式',thermal:'温控限制',pressure:'系统压力过高',charging:'正在充电，仅放电时允许调频',
+  low_battery:'电量过低',battery_unknown:'电池状态未确认',psi_unknown:'系统压力（PSI）未确认',no_evidence:'控制证据不足',
+  cadence:'呈现节奏尚不满足调频条件',driver:'等待驱动报频',residency:'等待有效的 CPU 驻留样本',tracking:'正在跟踪帧率表现',
+  external:'检测到外部频限控制',stabilizing:'等待样本稳定',no_headroom:'当前没有可调频限余量'
+};
+function freshGate(s){
+  return s.service_alive===true&&!staleStatus(s)&&Number.isSafeInteger(s.status_age_ms)&&s.status_age_ms>=0&&s.status_age_ms<=2000&&
+    ['waiting','observe','tuning','hold','blocked'].includes(s.state)&&['clear','overlay','unconfirmed'].includes(s.control_gate);
+}
+function showGate(s){
+  const fresh=freshGate(s), clear=fresh&&s.control_gate==='clear';
+  const passed=clear&&s.hud_passed===true&&s.hud_enabled!==false;
+  const label=s.control_gate==='clear'&&s.hud_passed===true?'未确认':gateLabel(s.control_gate);
+  put('controlGate',passed?'已核验的工具层 · 放行':label);
+  const details=[];
+  if(fresh){
+    if(typeof s.hud_enabled==='boolean')details.push('浮条兼容'+(s.hud_enabled?'已开启':'已关闭'));
+    if(Number.isSafeInteger(s.hud_layers))details.push(`浮层 ${s.hud_layers} 层`);
+    if(passed)details.push('仅通过前台核验，调频另看频限读回');
+    else if(s.hud_reason&&s.hud_reason!=='verified')details.push(hudReasons[s.hud_reason]);
+    if(s.control_gate==='overlay'&&s.hud_reason==='eligible'&&s.hud_enabled===false&&cfg?.hud_api===1)
+      details.push('可在运行设置中手动开启兼容');
+  }
+  if(fresh&&typeof s.tracking_state==='string'){
+    const names={identified:'已识别游戏',tracking:'正在跟踪',control_ready:'控制就绪',effective:'读回已生效',off:'未跟踪'};
+    let phase=names[s.tracking_state]||'未确认';
+    if(s.tracking_state==='effective'&&!(clear&&s.effective===true&&s.applied_bound_count>0&&['tuning','hold'].includes(s.state)))phase='等待频限读回';
+    if(s.tracking_state==='control_ready'&&(!clear||!['tuning','hold'].includes(s.state)))phase='正在跟踪';
+    details.push(`接管阶段：${phase}`);
+    if(Number.isSafeInteger(s.tracking_intervals)&&s.tracking_intervals>0)details.push(`呈现间隔 ${s.tracking_intervals}`);
+    if(s.queue_fresh===true)details.push('有提交活动，不代表实际呈现');
+  }
+  put('hudNote',details.join(' · '));$('hudNote').hidden=!details.length;
+  const wait=clear&&s.effective===false&&s.applied_bound_count===0&&waitReasons[s.control_wait];
+  put('controlWait',wait?`前台已通过，尚无差异频限：${wait}。`:'');$('controlWait').hidden=!wait;
+}
 function liveResult(s){
   if(!s)return ['未确认','尚未取得后端核验结果。'];
+  if(s.worker_image==='replaced')return ['旧进程残留','磁盘文件已更新，运行进程仍是旧版。请先完成服务交接。'];
   if(s.service_alive===false)return ['未运行','守护进程当前不在运行；历史快照不能证明调频生效，也不能证明频限已恢复。'];
   if(staleStatus(s))
     return ['证据已过期','运行快照已过期，不能确认 CPU 频限仍由模块控制。请刷新再核验。'];
   if(s.service_alive!==true)return ['未确认','后端未确认守护进程当前在运行。'];
   if(s.state==='not_started')return ['未确认','守护进程已运行，但尚无运行快照。请刷新再核验。'];
   if(s.control_gate==='overlay')return ['仅观察','前台有遮挡，不判为调频生效。'];
-  const confirmed=Number.isSafeInteger(s.applied_bound_count)&&s.applied_bound_count>0;
-  if(s.effective===true)return confirmed
+  const gateReport=s.hud_passed!==undefined||s.hud_enabled!==undefined||s.hud_reason!==undefined||s.hud_layers!==undefined||s.control_wait!==undefined;
+  const confirmed=Number.isSafeInteger(s.applied_bound_count)&&s.applied_bound_count>0&&s.applied_bound_count<=32&&
+    ['tuning','hold'].includes(s.state)&&s.control_gate!=='unconfirmed'&&
+    (gateReport ? freshGate(s)&&s.control_gate==='clear' : s.status_age_ms===undefined||
+      Number.isSafeInteger(s.status_age_ms)&&s.status_age_ms>=0&&s.status_age_ms<=2000);
+  if(s.effective===true)return confirmed&&(s.tracking_state===undefined||s.tracking_state==='effective')
     ? ['已生效','读取时已确认模块仍持有与原始值不同的 CPU 频限（下限或上限）。']
     : ['未确认','本次未报告可核验的差异频限项。'];
+  if(s.tracking_state==='control_ready'&&s.effective===false&&s.applied_bound_count===0&&freshGate(s)&&s.control_gate==='clear'&&['tuning','hold'].includes(s.state))return ['控制就绪','前置检查已通过，尚无差异频限。'];
   if(s.state==='observe'||s.phase==='observation')return ['仅观察','只采集数据，不调整 CPU 频限。'];
   if(s.state==='off')return ['未启用','模式关闭或没有有效的游戏配置。'];
   if(s.effective!==false)return ['未确认','没有可用的当前频限核验；快照可能已过期或本次读回未获确认。'];
@@ -215,9 +266,9 @@ function showStatus(s,msg){
   const recognized=foreground.foreground_recognized;
   const gate=foreground.control_gate;
   const overlay=gate==='overlay';
-  put('serviceLive',s?.service_alive===true?'运行中':s?.service_alive===false?'未运行':'未知');
+  put('serviceLive',s?.worker_image==='replaced'?'旧进程残留':s?.service_alive===true?'运行中':s?.service_alive===false?'未运行':'未知');
   put('foregroundProof',recognized===true?'已识别':recognized===false?'未识别':'未知');
-  put('controlGate',gateLabel(gate));
+  showGate(foreground);
   $('foregroundNote').hidden=!overlay;
   put('foregroundNote',overlay?(recognized===true?'游戏前台已识别 · 仅观察。':'前台有遮挡 · 仅观察。')+'可收起 Scene 帧率浮窗或游戏工具面板；如果还有系统遮挡，仍只观察。':'');
   put('effective',effect);put('effectiveNote',note);
@@ -230,6 +281,11 @@ function showStatus(s,msg){
   facts.unshift(['快照年龄（ms，读取时）',number(s?.status_age_ms,2)],['已核验差异频限项',number(s?.applied_bound_count)],['本会话系统提示',localized('cue',s?.cue)],['会话 ID',typeof s?.session_id==='number'?number(s.session_id):val(s?.session_id)]);
   const observed=typeof x.median_present_ms==='number'&&Number.isFinite(x.median_present_ms);
   facts.push(['呈现节奏',localized('pacing',x.pacing)],['帧间隔中位数（ms）',number(x.median_present_ms,2)],['慢帧分布',observed&&Number.isInteger(x.tail_quarters)&&x.tail_quarters>=0&&x.tail_quarters<=4?`${x.tail_quarters} / 4 段`:'—'],['单簇试升',localized('response',x.floor_response)],['最近试验域',Number.isSafeInteger(x.trial_policy)&&x.trial_policy>=0?'policy'+x.trial_policy:'—'],['试验 / 复现',number(x.floor_trials)+' / '+number(x.floor_reproduced)]);
+  if(freshGate(x)&&x.worker_image==='current'&&Number.isSafeInteger(x.worker_pid))facts.unshift(['守护 PID',String(x.worker_pid)]);
+  if(freshGate(x)&&x.fast_signal!==undefined&&x.features&1&&x.phase==='adaptive'){
+    const label={warming:'预热',single:'单帧超预算',five:'五帧超预算',steady:'未触发'};
+    facts.push(['快速反馈',label[x.fast_signal]||'—'],['本批单帧峰值 / 预算',number(x.fast_single_ratio,2)],['本批五帧峰值 / 预算',number(x.fast_five_ratio,2)],['已归还自设上限次数',number(x.fast_releases)]);
+  }
   showRows('facts',facts);
   showRows('enhancedFacts',features===undefined?[]:[
     ['本局增强',featureText(features)],['动态调频',assistLabels[x.assist_action]||'—'],
@@ -304,7 +360,9 @@ function clearEditor(){editing=null;$('pkg').readOnly=false;$('editor').reset();
 function closeDelete(){pending=null;$('removeBox').hidden=true;}
 function render(){
   const list=$('games');list.replaceChildren();put('count',(cfg?cfg.games.length:'—')+' / 32');
-  put('savedSettings',cfg?`设备已保存：${modeLabel[cfg.mode]} · ${cfg.replay?'训练场 / 固定回放':'普通对局'} · 系统轻提示${cfg.cue?'已开启':'已关闭'}`:'尚未读取设备设置。');
+  const hudSaved=cfg?.hud_api===1?` · 浮条兼容${cfg.hud?'已开启':'已关闭'}`:'';
+  put('savedSettings',cfg?`设备已保存：${modeLabel[cfg.mode]} · ${cfg.replay?'训练场 / 固定回放':'普通对局'} · 系统轻提示${cfg.cue?'已开启':'已关闭'}${hudSaved}`:'尚未读取设备设置。');
+  $('hud').checked=cfg?.hud===true;
   if(!cfg||!cfg.games.length)list.append(el('li',cfg?'白名单为空，可在下方添加首个游戏。':'连接后显示设备白名单。'));
   if(cfg){
     $('mode').value=cfg.mode;$('replay').value=String(cfg.replay);$('cue').checked=cfg.cue;
@@ -325,7 +383,21 @@ function render(){
 }
 const errorText=e=>String(e?.message||e||'未知错误').slice(0,160);
 async function status(){try{const s=await api.read('status');showStatus(s,'读取于 '+new Date().toLocaleTimeString()+' · 仅代表该次读取');}catch(e){showStatus(null,'未取得状态：'+errorText(e));}}
-let keepDraft=false;
+let keepDraft=false, pendingSettings=null;
+function settingsDraft(){
+  return {
+    mode:$('mode').value!==cfg.mode?$('mode').value:null,
+    replay:$('replay').value!==String(cfg.replay)?$('replay').value:null,
+    cue:$('cue').checked!==cfg.cue?$('cue').checked:null,
+    hud:cfg.hud_api===1&&$('hud').checked!==cfg.hud?$('hud').checked:null
+  };
+}
+function restoreSettings(draft,applied){
+  if(applied!=='mode'&&draft.mode&&(draft.mode==='off'||cfg.games.length))$('mode').value=draft.mode;
+  if(applied!=='replay'&&draft.replay!==null)$('replay').value=draft.replay;
+  if(applied!=='cue'&&draft.cue!==null)$('cue').checked=draft.cue;
+  if(applied!=='hud'&&cfg.hud_api===1&&draft.hud!==null)$('hud').checked=draft.hud;
+}
 async function connect(){if(busy||preview)return;busy=true;opened=true;cfg=null;closeDelete();if(!keepDraft)clearEditor();render();put('linkState','正在读取');note('只读取模块数据。');showStatus(null,'等待读取状态。');
   try{cfg=await api.read('config');put('linkState','已连接管理器');put('connect','重读配置');
     if(keepDraft){
@@ -335,7 +407,9 @@ async function connect(){if(busy||preview)return;busy=true;opened=true;cfg=null;
       put('formTitle',editing?'修改游戏设置':'添加游戏');put('saveGame',editing?'保存修改':'添加游戏');
       note('设备配置已重读，编辑草稿已保留。');
     }else note('设备配置已读取；更改需单独确认。');
-    keepDraft=false;render();await status();}
+    keepDraft=false;render();
+    if(pendingSettings){restoreSettings(pendingSettings);pendingSettings=null;}
+    await status();}
   catch(e){put('linkState','配置不可用');note('未取得配置：'+errorText(e)+'。请检查模块后重读。',true);await status();}
   finally{
     try{if(!$('logsPanel').hidden&&(!logsRequested||!$('logsList').hasChildNodes()))await readLogs();}
@@ -343,19 +417,22 @@ async function connect(){if(busy||preview)return;busy=true;opened=true;cfg=null;
   }
 }
 async function mutate(op,...args){if(busy||!cfg||preview)return;busy=true;lock();note('正在保存，请稍候…');
-  const modeDraft=$('mode').value!==cfg.mode?$('mode').value:null;
-  const replayDraft=$('replay').value!==String(cfg.replay)?$('replay').value:null;
-  const featureBits=featureDraft(),advanced=optionsDraft();
-  const cueDraft=$('cue').checked!==cfg.cue?$('cue').checked:null;
+  const draft=settingsDraft(),featureBits=featureDraft(),advanced=optionsDraft();
   try{
     if(op==='set' && cfg.adaptive_api===1) args=[args[0],args[1],args[2],args[3],featureBits,advanced.auto_low?1:0,advanced.margin_x10,advanced.trim_pm,advanced.style,advanced.power_guard?1:0];
     else if(op==='set' && cfg.enhanced_api===1) args=[args[0],args[1],args[2],args[3],featureBits];
     cfg=await api.read(op,...args);if(op==='set'||(op==='del'&&editing===args[0]))clearEditor();closeDelete();render();
-    if(op!=='mode'&&modeDraft&&(modeDraft==='off'||cfg.games.length))$('mode').value=modeDraft;
-    if(op!=='replay'&&replayDraft!==null)$('replay').value=replayDraft;
-    if(op!=='cue'&&cueDraft!==null)$('cue').checked=cueDraft;
-    put('linkState','已连接管理器');note(op==='cue'?`系统轻提示已${cfg.cue?'开启':'关闭'}，运行日志不受此设置影响。`:`已保存：${cfg.games.length} 个游戏，${modeLabel[cfg.mode]}模式，${cfg.replay?'训练场 / 固定回放':'普通对局'}。`);}
-  catch(e){keepDraft=op==='set';cfg=null;closeDelete();render();put('linkState','写入结果未确认');note('请先重读配置，再决定是否重试：'+errorText(e),true);}
+    restoreSettings(draft,op);
+    put('linkState','已连接管理器');
+    if(cfg.hud_api===1)showStatus(null,'配置已改变，请刷新状态重新核验。');
+    if(op==='hud'){
+      note(`浮条兼容已${cfg.hud?'开启':'关闭'}。调校模式和保护值未改变。`);
+    }else note(op==='cue'?`系统轻提示已${cfg.cue?'开启':'关闭'}，运行日志不受此设置影响。`:`已保存：${cfg.games.length} 个游戏，${modeLabel[cfg.mode]}模式，${cfg.replay?'训练场 / 固定回放':'普通对局'}。`);
+  }catch(e){
+    pendingSettings=draft;keepDraft=op==='set'||op==='hud'||editing!==null||Boolean($('pkg').value);
+    cfg=null;closeDelete();render();showStatus(null,'写入结果未确认，请重读配置。');
+    put('linkState','写入结果未确认');note('请先重读配置，再决定是否重试：'+errorText(e),true);
+  }
   finally{busy=false;lock();}
 }
 $('connect').onclick=connect;$('refresh').onclick=async()=>{if(busy||!opened||preview)return;busy=true;lock();showStatus(null,'正在核验并读取运行快照…');try{await status();}finally{busy=false;lock();}};
@@ -366,6 +443,8 @@ $('featureGear').onchange=lock;$('featureQueue').onchange=lock;
 $('saveMode').onclick=()=>{if(cfg&&($('mode').value==='off'||cfg.games.length))mutate('mode',$('mode').value);};
 $('saveReplay').onclick=()=>{const v=$('replay').value;if(v==='0'||v==='1')mutate('replay',Number(v));};
 $('saveCue').onclick=()=>{if(cfg&&$('cue').checked!==cfg.cue)mutate('cue',$('cue').checked?1:0);};
+$('hud').onchange=lock;
+$('saveHud').onclick=()=>{if(cfg?.hud_api===1&&$('hud').checked!==cfg.hud)mutate('hud',$('hud').checked?1:0);};
 $('editor').onsubmit=e=>{e.preventDefault();if(busy||preview||!cfg)return;
   const p=$('pkg').value, a=$('avg').value, l=$('low').value;
   for(const id of ['pkg','avg','low']) $(id).removeAttribute('aria-invalid');

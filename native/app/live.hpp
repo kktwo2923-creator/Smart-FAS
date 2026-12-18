@@ -61,6 +61,24 @@ inline Str liveResult(const std::optional<Live> &x,bool alive,int64_t now,bool o
         (now>=x->statusNs?std::to_string((now-x->statusNs)/1000000):"null")+",\"effective\":null,\"applied_bound_count\":null}";
     const bool fresh=x->confirmedNs>0&&now>=x->confirmedNs&&now-x->confirmedNs<=controlTtl;
     Str out=x->snapshot.substr(0,x->snapshot.size()-1);
+    const auto age=now-x->statusNs;
+    const auto replace=[&](const Str &a,const Str &b){const auto at=out.find(a);if(at!=Str::npos)out.replace(at,a.size(),b);};
+    // Freshness flags are collection-time evidence, not indefinite leases.
+    if(age>350000000)replace("\"queue_fresh\":true","\"queue_fresh\":false");
+    if(age>250000000)replace("\"present_fresh\":true","\"present_fresh\":false");
+    if(age>controlTtl){
+        replace("\"present_fresh\":true","\"present_fresh\":false");
+        replace("\"queue_fresh\":true","\"queue_fresh\":false");
+        for(auto stage:{"control_ready","tracking","identified"})
+            replace(Str("\"tracking_state\":\"")+stage+"\"","\"tracking_state\":\"off\"");
+    }else if(x->applied&&fresh&&owned){
+        // Only the read side, after independent inode/value + owner checks,
+        // may advertise an effective limit. Never trust a cached transition.
+        for(auto stage:{"control_ready","tracking"})
+            replace(Str("\"tracking_state\":\"")+stage+"\"","\"tracking_state\":\"effective\"");
+    }else if(x->applied){
+        replace("\"tracking_state\":\"control_ready\"","\"tracking_state\":\"tracking\"");
+    }
     return out+",\"service_alive\":true,\"status_age_ms\":"+std::to_string((now-x->statusNs)/1000000)+
         ",\"effective\":"+(x->applied?(fresh&&owned?"true":"null"):"false")+",\"applied_bound_count\":"+
         (x->applied&&(!fresh||!owned)?"null":std::to_string(x->applied))+"}";
@@ -70,6 +88,9 @@ inline bool workerMatches(const Worker &w,const Str &moduleBin){
     const Str base="/proc/"+std::to_string(w.pid);
     char dest[512];auto n=readlink((base+"/exe").c_str(),dest,sizeof dest);
     if(n<=0||size_t(n)>=sizeof dest||Str(dest,size_t(n))!=moduleBin)return false;
+    struct stat file{},running{};
+    if(lstat(moduleBin.c_str(),&file)||!S_ISREG(file.st_mode)||stat((base+"/exe").c_str(),&running)||
+       file.st_dev!=running.st_dev||file.st_ino!=running.st_ino)return false;
     auto cmd=read(base+"/cmdline",1024);
     return cmd==moduleBin+Str("\0run\0",5) && procStart(w.pid)==w.start;
 }

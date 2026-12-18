@@ -1,5 +1,6 @@
 #include "session_cue.hpp"
 #include "foreground_retry.hpp"
+#include "handover.hpp"
 using namespace sf;
 namespace {
 const Str home = "/data/adb/ktwo_smartfas";
@@ -19,7 +20,63 @@ bool moduleOff() {
     return access("/data/adb/modules/ktwo_smartfas/remove", F_OK) == 0 ||
            access("/data/adb/modules/ktwo_smartfas/disable", F_OK) == 0;
 }
+// Only fixed package names reach cmd package. Cache resolves no game PID;
+// the current window and the actual PID generation are checked separately.
+struct HudPolicy {
+    sfas_hud ids{}; int64_t checked=0;
+    bool select(sfas_frames *fs,const AppEvidence &a,bool enable,bool diagnose=false){
+        const auto now=bootNs();sfas_hud h{};h.enabled=enable;
+        if((enable||diagnose) && a.confirmed(now)){
+            if(!checked || now<checked || now-checked>=120*S){
+                ids.sysui_uid=systemUiUid();ids.games_uid=knownPackageUid("com.oplus.games");
+                ids.scene_uid=knownPackageUid("com.omarea.vtools");ids.sidebar_uid=knownPackageUid("com.coloros.smartsidebar");
+                checked=bootNs();
+            }
+            if(a.confirmed(bootNs())){h=ids;h.enabled=enable;h.pid=a.pid;h.birth=a.generation;std::strcpy(h.pkg,a.pkg.c_str());}
+        }
+        sfas_frames_set_hud(fs,&h);return h.pid!=0;
+    }
+};
+// Power, window vetoes and telemetry failures can keep the game in
+// read-only tracking. This object has neither a Device nor a Ledger.
+struct Discovery {
+    TrackGate gate;
+    adapt::Queue queue;
+    adapt::Stats stats;
+    bool notified=false;
+    void reset(){*this=Discovery{};}
+    bool identify(const AppEvidence &a,sfas_frames *fs){
+        auto now=bootNs();
+        if(gate.pid&&!gate.same(a,now)){reset();sfas_frames_reset(fs);}
+        return gate.bind(a,now);
+    }
+    void collect(const Profile &g,const AppEvidence &a,const sfas_foreground &proof,
+                 const sfas_frame_batch &b,sfas_fstatus st,Snap &out){
+        const bool game=gate.same(a,bootNs())&&a.pkg==g.pkg&&g.pkg==proof.pkg&&
+            procStart(a.pid)==a.generation;
+        const bool readable=game&&proof.frame_readable&&
+            (proof.gate==SFAS_GATE_CLEAR||proof.gate==SFAS_GATE_OVERLAY)&&
+            (st==SFAS_F_OK||st==SFAS_F_OVERLAY||st==SFAS_F_WARMUP);
+        if(!readable){
+            if(queue.q||queue.attempted)queue=adapt::Queue{};
+            stats={};gate.gap();
+            if(!game)gate.reset("identity_lost");
+            out.tracking=gate;return;
+        }
+        stats.requested=stats.target=g.target;stats.features=g.features;stats.options=g.options;
+        stats.action=(g.features&Dynamic)?"observe":"off";
+        if((g.features&QueueFrames)!=0){
+            queue.poll(a,g.pkg,b,stats);
+            gate.submit(queue.latest,mono());
+        }
+        // An empty warm-up batch can start read-only submission telemetry.
+        // No part of it is carried across the first good presentation fence.
+        if(!b.n)gate.gap();else gate.presentation(b,proof,mono());
+        out.tracking=gate;out.assist=stats;
+    }
+};
 int run() {
+    if(!diskCurrent(moduleBin))return 2;
     int fd = lockat(home + "/owner.lock");
     if (fd < 0)return 2;
     const auto start=procStart(getpid());
@@ -29,7 +86,7 @@ int run() {
     SysIo io;
     Ledger ledger(io,home+"/owned",boot);
     Snap idle;
-    rec.event("service_started",idle,"v0.10.0-preview10");
+    rec.event("service_started",idle,"v0.11.0-preview11");
     const bool hasJournal=access(ledger.path.c_str(),F_OK)==0;
     if(!ledger.recover()){
         idle.state="blocked";idle.reason=ledger.error;
@@ -42,7 +99,7 @@ int run() {
     std::unique_ptr<sfas_frames, decltype(&sfas_frames_free)> fs(sfas_frames_new(), sfas_frames_free);
     if(!fs)return 4;
     Str shownOverlay;
-    IdentitySampler identities;
+    IdentitySampler identities;HudPolicy hud;Discovery discovery;
     Str prev="!initial!";
     Str waitKey;
     int64_t lastWait=0;
@@ -59,12 +116,12 @@ int run() {
         rec.put(x);
     };
     std::map<Str,std::pair<int64_t,Snap>> cooldown;
-    bool needReset = true;
-    while (!quit && !moduleOff()) {
+    bool needReset = true,inspectHud=false;
+    while (!quit && !moduleOff() && diskCurrent(moduleBin)) {
         Config c;
         Str text = read(home + "/config");
         if(text!=prev){
-            cooldown.clear();needReset=true;prev=text;identities.reset();rec.resetIdentity();
+            cooldown.clear();needReset=true;inspectHud=false;prev=text;identities.reset();rec.resetIdentity();
             Snap x;Config loaded;
             if(parseConfig(text,loaded)){
                 x.state=loaded.mode;x.cue=loaded.cue?"none":"off";
@@ -72,7 +129,7 @@ int run() {
             }else if(!text.empty()){x.state="blocked";x.reason="config_invalid";rec.event("mode_changed",x);}
         }
         if(needReset){
-            sfas_frames_reset(fs.get());shownOverlay.clear();needReset=false;
+            sfas_frames_reset(fs.get());discovery.reset();shownOverlay.clear();needReset=false;
         }
         Snap waiting;
         const bool valid = parseConfig(text, c);
@@ -89,6 +146,15 @@ int run() {
         std::vector<const char*> allow;
         for(auto &[p,g]:c.games)allow.push_back(p.c_str());
         waiting.identity=identities.sample(allow,bootNs());
+        if(!discovery.identify(waiting.identity,fs.get())){
+            waiting.state="waiting";waiting.reason=waiting.identity.state=="not_target"?"not_allowlisted":"foreground_unproven";
+            cueBudget.foreground("");waitEvent(waiting);pauseMs(600);continue;
+        }
+        waiting.tracking=discovery.gate;
+        // One exact focus owner per sample; do not let another listed game
+        // inherit the first game's frame anchor while the PID cache is warm.
+        const char *subject=waiting.identity.pkg.c_str();
+        hud.select(fs.get(),waiting.identity,c.hud,inspectHud);
         // A single collector owns the acquisition anchor. An overlay batch
         // cannot enter a Session, and leaving that scope starts a new anchor.
         std::vector<const char*> defer;
@@ -98,19 +164,38 @@ int run() {
             else{defer.push_back(i->first.c_str());++i;}
         }
         sfas_foreground proof{};sfas_frame_batch batch{};
-        auto st=sfas_frames_acquire(fs.get(),allow.data(),allow.size(),defer.data(),defer.size(),&batch,&proof);
-        if(quit||moduleOff()||read(home+"/config")!=text){needReset=true;continue;}
+        auto st=sfas_frames_acquire(fs.get(),&subject,1,defer.data(),defer.size(),&batch,&proof);
+        if(quit||moduleOff()||!diskCurrent(moduleBin)||read(home+"/config")!=text){needReset=true;continue;}
         waiting.foreground(proof);waiting.cue=c.cue?"none":"off";
         if(st==SFAS_F_DENIED)cueBudget.foreground("");
         if(proof.gate==SFAS_GATE_CLEAR)cueBudget.foreground(proof.pkg);
         const bool overlay=proof.gate==SFAS_GATE_OVERLAY;
+        if(overlay&&proof.frame_readable)inspectHud=true;
+        if(st==SFAS_F_DENIED||st==SFAS_F_UNKNOWN)identities.reset();
+        waiting.hudEnabled=c.hud;
+        if(c.mode=="observe")waiting.controlWait="observe";
         if(!overlay||!proof.frame_readable)shownOverlay.clear();
+        discovery.collect(c.games.at(waiting.identity.pkg),waiting.identity,proof,batch,st,waiting);
+        if(discovery.gate.state==TrackState::tracking&&!discovery.notified){
+            waiting.state="observe";waiting.phase="observation";
+            rec.event("tracking",waiting,"read_only; source="+discovery.gate.reason);
+            discovery.notified=true;
+        }
         if(st==SFAS_F_DEFERRED){
             const auto blocked=cooldown.find(proof.pkg);
             if(blocked!=cooldown.end()){
-                Snap x=blocked->second.second;x.identity=waiting.identity;x.foreground(proof);x.frameStatus="not_sampled";
+                Snap x=blocked->second.second;x.identity=waiting.identity;x.tracking=waiting.tracking;x.foreground(proof);x.frameStatus="not_sampled";
                 rec.put(x);pauseMs(1500);continue;
             }
+        }
+        if(st==SFAS_F_OK&&c.mode=="control"&&competingWriter()){
+            // Do not drop the tracking anchor while another service is
+            // handing the game over. Do not acquire, release or change a cap.
+            waiting.state="observe";waiting.phase="observation";
+            waiting.reason="external_policy_change";waiting.controlWait="external";
+            waiting.frameStatus="ok";waiting.avg=batch.rolling_fps;
+            waiting.low=batch.window_n>=100?batch.low1_fps:NAN;waiting.frames=batch.window_n;
+            waitEvent(waiting);pauseMs(200);continue;
         }
         if(st!=SFAS_F_OK||!c.games.count(batch.pkg)){
             waiting.state="waiting";waiting.reason=overlay?"foreground_overlay":sfas_frames_reason(st);
@@ -129,11 +214,26 @@ int run() {
             continue;
         }
         cueBudget.foreground(batch.pkg);
+        if(!discovery.gate.presentFresh||!discovery.gate.clear||!discovery.gate.same(waiting.identity,bootNs())){
+            needReset=true;waiting.state="waiting";waiting.reason="assist_evidence_lost";waiting.controlWait="no_evidence";
+            waitEvent(waiting);pauseMs(200);continue;
+        }
         Session s(home,text,boot,c.games.at(batch.pkg),c.mode=="control",c.replay,rec,ledger,fs.get());
-        s.s.identity=waiting.identity;s.s.frameStatus="ok";
+        s.s.identity=waiting.identity;s.s.frameStatus="ok";s.s.foreground(proof);
+        s.s.tracking=discovery.gate;
+        // Transfer the same scoped descriptor, not a second attachment.
+        if(s.g.features&QueueFrames){
+            s.loop.queue=std::move(discovery.queue);s.s.assist.queue=discovery.stats.queue;
+            s.s.assist.submit=discovery.stats.submit;s.s.assist.match=discovery.stats.match;
+        }
+        discovery.reset();
+        if(proof.hud_passed && (!c.hud||!waiting.identity.confirmed(bootNs())||waiting.identity.pkg!=batch.pkg)){
+            needReset=true;waiting.state="waiting";waiting.reason="assist_evidence_lost";waiting.controlWait="no_evidence";
+            waitEvent(waiting);pauseMs(200);continue;
+        }
         s.s.id=worker.id+"-"+std::to_string(++sequence);
         s.s.cue=!c.cue?"off":s.active?"pending":"none";
-        rec.event("session_begin",s.s,"targets="+std::to_string(s.g.target)+"/"+std::to_string(s.g.low));
+        rec.event("session_begin",s.s,"targets="+std::to_string(s.g.target)+"/"+std::to_string(s.g.low)+"; hud="+s.s.hudReason+"; layers="+std::to_string(s.s.hudLayers));
         waitKey.clear();
         bool ok=s.prepare();
         if(ok&&s.active&&c.cue&&!uidChecked){uidChecked=true;uiUid=systemUiUid();}
@@ -143,7 +243,10 @@ int run() {
             if(!ok)break;
             if(s.firstChange){
                 s.firstChange=false;
-                if(c.cue&&cueBudget.take(s.g.pkg,bootNs())){
+                // Never relax the separate SystemUI Toast gate or end a
+                // verified HUD session just to display a transient notification.
+                if(c.cue && s.s.hudPassed){s.s.cue="none";rec.event("cue",s.s,"skipped_under_hud");}
+                else if(c.cue&&cueBudget.take(s.g.pkg,bootNs())){
                     s.pauseAssist();
                     bool resumed=false;
                     if(!sendCue(s,uiUid,batch,resumed))break;
@@ -168,6 +271,14 @@ int run() {
             s.s.identity=identities.sample(allow,bootNs());
             const auto poll=sfas_frames_poll_session(fs.get(),s.g.pkg.c_str(),&batch);
             st=poll.status;
+            if(st==SFAS_F_OK){
+                sfas_foreground current{};sfas_frames_last_guard(fs.get(),&current);
+                if((!s.s.identity.confirmed(bootNs())||s.s.identity.pkg!=s.g.pkg ||
+                   s.s.identity.pid!=waiting.identity.pid || s.s.identity.generation!=waiting.identity.generation)){
+                    s.fail("assist_evidence_lost");break;
+                }
+                s.s.foreground(current);
+            }
             s.s.frameStatus=sfas_frames_reason(st);
             if(st!=SFAS_F_OK){
                 endProof=poll;
@@ -177,7 +288,7 @@ int run() {
         }
         s.finishReview(false);
         s.loop.queue.close(s.s.assist,"off");s.s.assist={};
-        s.clearApplied();s.invalidateEnergy();
+        s.clearApplied();s.invalidateEnergy();s.s.tracking.reset("released");
         s.s.state="released";s.s.limits="[]";s.s.grade="none";
         if(s.s.reason.empty())s.s.reason=quit?"stopped":"session_ended";
         rec.put(s.s,true);
@@ -228,20 +339,29 @@ int cueCheck(const Str &dex) {
         ",\"posted\":false,\"detail\":"+json(plain(job.text,180))+"}").c_str());
     return ready&&uid?0:1;
 }
-int watch(const Str&pkg, int seconds) {
+int watch(const Str&pkg, int seconds,bool tryHud) {
     if (!pkgok(pkg) || seconds < 1 || seconds > 60)return 2;
     const char*p = pkg.c_str();
     std::unique_ptr<sfas_frames, decltype(&sfas_frames_free)>f(sfas_frames_new(), sfas_frames_free);
     if (!f)return 1;
+    IdentitySampler who;HudPolicy hud;TrackGate observed;std::vector<const char*> games{p};
     auto until = mono() + seconds * S;
     while (!quit && mono() < until) {
         sfas_frame_batch b{};sfas_foreground fg{};
+        const AppEvidence identity=who.sample(games,bootNs());
+        if(observed.pid&&!observed.same(identity,bootNs()))sfas_frames_reset(f.get());
+        const bool identified=observed.bind(identity,bootNs());
+        if(tryHud)hud.select(f.get(),identity,true);
         const auto st=sfas_frames_observe(f.get(),&p,1,&b,&fg);
         if(!*fg.pkg&&(st==SFAS_F_LAYER||st==SFAS_F_IO)) (void)sfas_frames_inspect(&p,1,&fg);
-        Snap s;s.foreground(fg);
+        Snap s;s.foreground(fg);s.identity=identity;
+        if(identified && b.n && observed.same(identity,bootNs())&&procStart(identity.pid)==identity.generation)
+            observed.presentation(b,fg,mono());
+        else observed.gap();
+        s.tracking=observed;
         puts(("{\"status\":"+json(sfas_frames_reason(st))+",\"package\":"+json(s.pkg)+
               ",\"foreground_recognized\":"+(s.foregroundRecognized?"true":"false")+",\"control_gate\":"+json(s.controlGate)+
-              ",\"new_intervals\":"+std::to_string(b.n)+",\"rolling_intervals\":"+std::to_string(b.window_n)+
+              s.hudFields()+s.trackingFields()+",\"new_intervals\":"+std::to_string(b.n)+",\"rolling_intervals\":"+std::to_string(b.window_n)+
               ",\"batch_fps\":"+num(b.n?b.fps:NAN)+",\"rolling_low1\":"+num(b.n&&b.window_n>=100?b.low1_fps:NAN)+
               ",\"present_ns\":"+std::to_string(b.last_present_ns)+",\"display_period_ns\":"+std::to_string(b.refresh_period_ns)+
               ",\"wrote_cpufreq\":false}").c_str());
@@ -250,7 +370,7 @@ int watch(const Str&pkg, int seconds) {
     return 0;
 }
 void usage() {
-    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency [0|1|3|4|5|7 [AUTO_LOW MARGIN_X10 TRIM_PM safe|balanced|sport POWER_GUARD]]] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | cue-check | run | recover");
+    puts("smartfas probe | identity PKG | watch PKG SECONDS | config | status | logs | set PKG AVG LOW [power|efficiency [0|1|3|4|5|7 [AUTO_LOW MARGIN_X10 TRIM_PM safe|balanced|sport POWER_GUARD]]] | del PKG | mode off|observe|control | replay 0|1 | cue 0|1 | hud 0|1 | watch-hud PKG SECONDS | cue-check | handover | run | recover");
 }
 }
 int main(int argc, char**argv) {
@@ -262,6 +382,7 @@ int main(int argc, char**argv) {
         return 2;
     }
     Str cmd = argv[1];
+    if(cmd=="--version"&&argc==2){puts("Smart FAS 0.11.0-preview11");return 0;}
     if(cmd=="identity"&&argc==3){
         if(!pkgok(argv[2]))return 2;
         std::vector<const char*> a{argv[2]};IdentitySampler inspect;
@@ -270,9 +391,9 @@ int main(int argc, char**argv) {
         return 0;
     }
     if (cmd == "probe" && argc == 2)return diag();
-    if (cmd == "watch" && argc == 4) {
+    if ((cmd == "watch"||cmd=="watch-hud") && argc == 4) {
         auto sec = integer(argv[3]);
-        return sec && *sec >= 1 && *sec <= 60 ? watch(argv[2], int(*sec)) : 2;
+        return sec && *sec >= 1 && *sec <= 60 ? watch(argv[2], int(*sec),cmd=="watch-hud") : 2;
     }
     if (cmd == "help" || cmd == "--help") {
         usage();
@@ -301,6 +422,7 @@ int main(int argc, char**argv) {
         fputs("private state directory required\n", stderr);
         return 1;
     }
+    if(cmd=="handover"&&argc==2)return handover(home,moduleBin,Str(liveDir)+"/state");
     if (cmd == "run" && argc == 2)return run();
     if (cmd == "recover" && argc == 2) {
         int fd = lockat(home + "/owner.lock");
@@ -320,6 +442,7 @@ int main(int argc, char**argv) {
         auto first=privateRead(path,32768);
         auto x=first?parseLive(*first):std::optional<Live>{};
         const bool alive=x&&workerMatches(x->worker,moduleBin);
+        const bool outdated=x&&!alive&&obsolete(x->worker,moduleBin,home+"/owner.lock");
         bool owned=false;
         if(alive&&!moduleOff()&&x->applied&&bootNs()>=x->confirmedNs&&bootNs()-x->confirmedNs<=controlTtl){
             owned=checkOwned(home,x->applied,x->limitsTag);
@@ -328,7 +451,8 @@ int main(int argc, char**argv) {
         const auto latest=liveResult(x,alive,bootNs(),owned);
         Config cfg;Str history="null";const auto cfgText=privateRead(home+"/config",32768);
         if(cfgText&&parseConfig(*cfgText,cfg))history=readLast(home,cfg);
-        puts((latest.substr(0,latest.size()-1)+",\"last_game\":"+history+"}").c_str());
+        puts((latest.substr(0,latest.size()-1)+",\"worker_image\":"+json(outdated?"replaced":alive?"current":"unknown")+
+              ",\"worker_pid\":"+(alive||outdated?std::to_string(x->worker.pid):"null")+",\"last_game\":"+history+"}").c_str());
         return 0;
     }
     int lock = lockat(home + "/config.lock", true);
@@ -358,6 +482,8 @@ int main(int argc, char**argv) {
         Str a = argv[2];
         if (a != "0" && a != "1")return 2;
         c.replay=a=="1";
+    }else if(cmd=="hud"&&argc==3){
+        const Str a=argv[2];if(a!="0"&&a!="1")return 2;c.hud=a=="1";
     }else if(cmd=="cue"&&argc==3){
         Str a=argv[2];if(a!="0"&&a!="1")return 2;
         c.cue=a=="1";

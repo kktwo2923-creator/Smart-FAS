@@ -173,19 +173,20 @@ struct Config {
     Str mode = "off";
     bool replay = false;
     std::map<Str, Profile> games;
-    bool cue=true;
+    bool cue=true, hud=false;
 };
 inline bool parseConfig(const Str&s, Config&out) {
     Config x;
     Lines l(s);
     Str line;
-    bool mode=false,r=false,usesObjective=false,seenCue=false;
+    bool mode=false,r=false,usesObjective=false,seenCue=false,seenHud=false;
     int version=0;
     while (std::getline(l,line)) {
         Lines f(line);
         Str k,a,b,c,extra;
         if (!(f>>k))continue;
-        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"||((a=="4"||a=="5")&&x.games.empty())))version=a[0]-'0';
+        if (k=="v" && !version && (f>>a) && (a=="1"||a=="2"||a=="3"||((a=="4"||a=="5"||a=="6")&&x.games.empty())))version=a[0]-'0';
+        else if(k=="hud"&&version==6&&!seenHud&&(f>>a)&&a=="1"){x.hud=true;seenHud=true;}
         else if(k=="cue"&&!seenCue&&(f>>a)&&(a=="0"||a=="1")){x.cue=a=="1";seenCue=true;}
         else if (k == "mode" && !mode && (f >> a) && (a == "off" || a == "observe" || a == "control")) {
             x.mode = a;
@@ -209,7 +210,7 @@ inline bool parseConfig(const Str&s, Config&out) {
                 bits=unsigned(extra[0]-'0');
             }
             Options opt;
-            if(version==5){
+            if(version>=5){
                 Str al,m,pm,style,power;
                 if(!(f>>al>>m>>pm>>style>>power)||!parseOptions(al,m,pm,style,power,opt))return false;
             }
@@ -217,7 +218,7 @@ inline bool parseConfig(const Str&s, Config&out) {
         } else return false;
         if(f>>extra)return false;
     }
-    if(!version||(usesObjective&&version<2)||(seenCue&&version<3)||!mode||!r||
+    if(!version||(version==6&&!seenHud)||(usesObjective&&version<2)||(seenCue&&version<3)||!mode||!r||
        (x.games.empty()&&x.mode!="off"))return false;
     out=std::move(x);
     return true;
@@ -226,9 +227,10 @@ inline Str encode(const Config &c) {
     bool hasPreference=false;
     for(const auto &[p,g]:c.games)hasPreference|=(g.objective!="power");
     bool enhanced=std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.features!=0;});
-    const bool v5=std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.options.custom();});
+    const bool v5=c.hud||std::any_of(c.games.begin(),c.games.end(),[](const auto &x){return x.second.options.custom();});
     enhanced|=v5;
-    Str s=Str(v5?"v 5\nmode ":enhanced?"v 4\nmode ":!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
+    Str s=Str(c.hud?"v 6\nmode ":v5?"v 5\nmode ":enhanced?"v 4\nmode ":!c.cue?"v 3\nmode ":hasPreference?"v 2\nmode ":"v 1\nmode ")+c.mode+"\nreplay "+(c.replay?"1":"0")+"\n";
+    if(c.hud)s+="hud 1\n";
     if(!c.cue)s+="cue 0\n";
     for(const auto &[p,g]:c.games){
         s+="game "+p+" "+std::to_string(g.target)+" "+std::to_string(g.low);
@@ -240,7 +242,7 @@ inline Str encode(const Config &c) {
     return s;
 }
 inline Str configJson(const Config&c) {
-    Str s="{\"enhanced_api\":1,\"adaptive_api\":1,\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
+    Str s=Str("{\"enhanced_api\":1,\"adaptive_api\":1,\"hud_api\":1,\"hud\":")+(c.hud?"true":"false")+",\"mode\":"+json(c.mode)+",\"replay\":"+(c.replay?"true":"false")+
        ",\"cue\":"+(c.cue?"true":"false")+",\"games\":[";
     for (auto&[p, g] : c.games) {
         if (s.back() != '[')s += ',';

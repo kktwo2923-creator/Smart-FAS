@@ -8,6 +8,10 @@
 #include "cue.hpp"
 #include "identity_evidence.hpp"
 #include "assist.hpp"
+#include "tracking.hpp"
+#include "fast11.hpp"
+#include "handover.hpp"
+#include "coordination.hpp"
 #include <memory>
 namespace sf {
 constexpr int64_t S = 1000000000LL;
@@ -25,11 +29,30 @@ struct Snap {
     Str id,cue="none";
     bool foregroundRecognized=false;
     Str controlGate="unconfirmed",frameStatus="not_sampled";
+    bool hudEnabled=false,hudPassed=false;
+    unsigned hudLayers=0;
+    Str hudReason="none",controlWait="none";
+    TrackGate tracking;
+    adapt::FastBudget fast;
+    unsigned fastReleases=0;
+    Str trackingFields()const{
+        return ",\"tracking_state\":"+json(trackName(tracking.state))+
+          ",\"fast_signal\":"+json(fast.reason)+",\"fast_single_ratio\":"+num(fast.one)+
+          ",\"fast_five_ratio\":"+num(fast.five)+",\"fast_releases\":"+std::to_string(fastReleases)+
+          ",\"tracking_reason\":"+json(tracking.reason)+",\"tracking_intervals\":"+std::to_string(tracking.intervals)+
+          ",\"queue_fresh\":"+(tracking.queueFresh?"true":"false")+",\"present_fresh\":"+(tracking.presentFresh?"true":"false");
+    }
+    Str hudFields()const{
+        return Str(",\"hud_enabled\":")+(hudEnabled?"true":"false")+",\"hud_passed\":"+
+          (hudPassed&&controlGate=="clear"?"true":"false")+",\"hud_layers\":"+std::to_string(hudLayers)+
+          ",\"hud_reason\":"+json(hudReason)+",\"control_wait\":"+json(controlWait);
+    }
     AppEvidence identity;
     adapt::Stats assist;
     void foreground(const sfas_foreground &f){
         foregroundRecognized=*f.pkg;
-        pkg=f.pkg;
+        pkg=f.pkg;hudEnabled=f.hud_enabled!=0;hudPassed=f.hud_passed!=0;hudLayers=f.hud_layers;
+        hudReason=*f.hud_reason?f.hud_reason:"none";
         controlGate=f.gate==SFAS_GATE_CLEAR?"clear":f.gate==SFAS_GATE_OVERLAY?"overlay":"unconfirmed";
     }
     unsigned applied=0;
@@ -71,7 +94,7 @@ struct Snap {
                ",\"verified_power_mw\":"+num(verifiedMw)+",\"reference_power_mw\":"+num(referenceMw)+
                ",\"energy_peers\":"+std::to_string(energyPeers)+",\"energy_reason\":"+json(energyReason)+
                ","+identity.fields(bootNs())+",\"frame_status\":"+json(frameStatus)+
-               ",\"foreground_recognized\":"+(foregroundRecognized?"true":"false")+",\"control_gate\":"+json(controlGate)+
+               ",\"foreground_recognized\":"+(foregroundRecognized?"true":"false")+",\"control_gate\":"+json(controlGate)+hudFields()+trackingFields()+
                ",\"cue\":"+json(cue)+",\"session_id\":"+(id.empty()?"null":json(id))+
                ",\"monotonic_ns\":"+std::to_string(mono())+assist.pack()+"}";
     }
@@ -212,8 +235,31 @@ struct Session {
         else if(!active)s.energyReason="observe_only";
         else s.energyReason="energy_not_verified";
     }
+    bool readyAnnounced=false;
+    virtual bool contended()const {return competingWriter();}
+    bool sameApp()const{return s.tracking.same(s.identity,bootNs())&&procStart(s.identity.pid)==s.identity.generation;}
+    bool healthBeforeRequest(){
+        const auto fresh=meter.sample();
+        if(!healthPass(fresh.temp,true)){
+            s.controlWait=s.assist.health.why;return fail("guard_blocked");
+        }
+        return true;
+    }
+    bool readyNow(){
+        if(!active||!armed||!s.ebpf||!s.foregroundRecognized||s.controlGate!="clear"||s.frameStatus!="ok"||
+           !sameApp()||!s.tracking.ready(true,mono()))return false;
+        if(!readyAnnounced){
+            r.event("control_ready",s,"window+identity+driver+policy; no write implied");
+            readyAnnounced=true;
+        }
+        return true;
+    }
     bool fail(Str why) {
+        s.tracking.reset("lost");s.fast.clear();
         s.reason=std::move(why);
+        if(s.reason=="external_policy_change")s.controlWait="external";
+        else if(s.reason=="no_driver_events"||s.reason=="driver_read_failed")s.controlWait="driver";
+        else if(s.reason.find("thermal")==0||s.reason.find("battery_temperature")==0)s.controlWait="thermal";
         if(s.reason=="foreground_overlay")s.controlGate="overlay";
         if(s.reason=="foreground_unproven"||s.reason=="not_allowlisted"||s.reason=="other_foreground"||
            s.reason=="foreground_or_driver_lost"||s.reason=="system_read_failed"){
@@ -226,10 +272,16 @@ struct Session {
         return false;
     }
     bool enabled()const {
+#ifndef SFAS_SESSION_FIXTURE
+        if(!diskCurrent(moduleBin))return false;
+#endif
         return !quit && read(dir + "/config") == trim(raw) && access("/data/adb/modules/ktwo_smartfas/disable", F_OK) != 0 &&
                access("/data/adb/modules/ktwo_smartfas/remove", F_OK) != 0;
     }
     bool guard() {
+#ifndef SFAS_SESSION_FIXTURE
+        if(frames)return sfas_frames_recheck(frames,g.pkg.c_str())==SFAS_F_OK;
+#endif
         char p[SFAS_PKG_CAP] {};
         const char*allow = g.pkg.c_str();
         return sfas_frames_guard(&allow, 1, p) == SFAS_F_OK && g.pkg == p;
@@ -305,14 +357,31 @@ struct Session {
         if (!driver(clock0) || !guard()) {
             return fail("foreground_or_driver_lost");
         }
+        // Replay stays strict. A candidate that changes limits is not a
+        // recovery and must still belong to this foreground generation.
+        bool proposal=false;
+        for(size_t i=0;i<to.size();++i)proposal|=to[i]!=v[i].base;
+        if(proposal){
+            if(contended())return fail("external_policy_change");
+            if(!healthBeforeRequest())return false;
+            if(!readyNow())return fail("assist_evidence_lost");
+        }
         if(!commitLimits(to,true))return false;
         clearWindow(mono()+1200000000);
         return true;
     }
     bool commitLimits(const std::vector<Pair> &to,bool allowCue){
         // Recheck the config and owned snapshot immediately before writing.
-        bool changed=false;
-        for(size_t i=0;i<to.size();++i)changed|=(to[i]!=ledger.v[i].last);
+        if(!active||to.size()!=ledger.v.size())return fail("candidate_invalid");
+        bool changed=false,request=false;
+        for(size_t i=0;i<to.size();++i){
+            changed|=to[i]!=ledger.v[i].last;
+            request|=to[i]!=ledger.v[i].last&&to[i]!=ledger.v[i].base;
+        }
+        if(request&&contended())return fail("external_policy_change");
+        if(request&&(!readyAnnounced||s.tracking.state!=TrackState::control_ready||
+              !s.tracking.same(s.identity,bootNs())||!s.tracking.ready(true,mono())||
+              procStart(s.identity.pid)!=s.identity.generation))return fail("assist_evidence_lost");
         if(changed){
             Snap transition=s;
             transition.checked=0;
@@ -326,10 +395,12 @@ struct Session {
         if(!showLimits()||!ledger.validNow())return fail(ledger.error.empty()?"policy_read_failed":ledger.error);
         confirmApplied();
         if(changed){
+            if(!s.applied)s.tracking.ready(false,mono());
+            s.controlWait=narrowed?"none":"tracking";
             Str detail;
             for(const auto &b:ledger.v){if(!detail.empty())detail+=';';detail+="policy"+std::to_string(b.id)+"="+
                 std::to_string(b.last.lo)+".."+std::to_string(b.last.hi)+" kHz";}
-            r.event("cpu_applied",s,detail);
+            r.event(s.applied?"cpu_applied":"recovery",s,detail);
             r.put(s,true);
             if(s.applied&&!everApplied){
                 everApplied=true;firstChange=allowCue;
@@ -366,6 +437,7 @@ struct Session {
         }
         clearWindow(clock0);
         s.phase = active ? "waiting_driver_events" : "observation";
+        s.controlWait=active?"driver":"observe";
         if (!showLimits())return false;
         r.put(s, true);
         return true;
@@ -388,10 +460,49 @@ struct Session {
         }
         return dt.size() <= SFAS_MAX_WINDOW_FRAMES || fail("window_overflow");
     }
+    // Rebase only a non-participating, never-owned domain. No other process's
+    // value becomes an entitlement to restore or to raise a frequency.
+    bool passiveBaseline(){
+        if(!dynamicMode()||!active||!armed||narrowed||everApplied||loop.control.inPulse()||ledger.in!=-1||
+           loop.leader.index<0||ledger.v.size()!=v.size()||access(ledger.path.c_str(),F_OK)==0||errno!=ENOENT)return true;
+        bool changed=false;
+        for(size_t i=0;i<v.size();++i){
+            auto &b=ledger.v[i];Pair live;Nodes nodes;
+            if(!ledger.io.inspect(b.id,live,nodes)||nodes!=b.nodes)return fail("node_identity_changed");
+            if(live==b.last)continue;
+            if(int(i)==loop.leader.index||b.base!=b.last||live.lo<=0||live.lo>live.hi||live.hi>10000000)
+                return fail("external_policy_change");
+            // Never widen the set of candidate OPPs. A newly constrained
+            // passive domain cannot take part in a later rescue or migration.
+            b.base=b.last=live;v[i].base=live;v[i].opp.clear();changed=true;
+            if(int(i)==loop.prime){loop.prime=-1;s.assist.prime=-1;}
+        }
+        if(changed){
+            if(!rebased)r.event("rebase",s,"passive domain changed; excluded for this session");
+            rebased=true;
+            if(!showLimits())return false;
+        }
+        return true;
+    }
+    bool rebased=false;
     bool step(const sfas_frame_batch&b) {
         if (!enabled())return fail("configuration_or_lifecycle_changed");
         if (g.pkg != b.pkg)return fail("other_foreground");
         if(!b.n || b.n>SFAS_BATCH_CAP || b.last_present_ns<=0 || b.last_present_ns>mono())return fail("bad_present_interval");
+        if(!sameApp())
+            return fail("assist_evidence_lost");
+        // First acquisition batch was already ingested by Discovery.
+        if(layer.empty()&&s.tracking.last==b.last_present_ns && s.tracking.presentFresh){
+            if(!s.tracking.clear||s.tracking.layer!=b.layer||s.tracking.period!=b.refresh_period_ns)return fail("foreground_unproven");
+        }else{
+            sfas_foreground f{};
+            if(s.controlGate!="clear"||!s.foregroundRecognized||s.frameStatus!="ok")return fail("foreground_unproven");
+            std::strcpy(f.pkg,g.pkg.c_str());f.frame_readable=1;f.gate=SFAS_GATE_CLEAR;
+            f.hud_enabled=s.hudEnabled;f.hud_passed=s.hudPassed;
+            if(s.hudReason.size()>=sizeof(f.hud_reason))return fail("foreground_unproven");
+            std::strcpy(f.hud_reason,s.hudReason.c_str());
+            if(!s.tracking.bind(s.identity,bootNs())||!s.tracking.presentation(b,f,mono())||!s.tracking.clear)return fail("foreground_unproven");
+        }
         if (layer.empty()) {
             layer = b.layer;
             refPeriod=b.refresh_period_ns;
@@ -406,16 +517,21 @@ struct Session {
         if (sample.temp >= 0 && baseTemp < 0)baseTemp = sample.temp;
         if (active && sample.temp >= 0 && baseTemp >= 0 &&
                 std::abs(sample.temp - baseTemp) > 25)return fail("battery_temperature_drift");
+        if(active&&contended())return fail("external_policy_change");
+        if(!passiveBaseline())return false;
         if (active && (!ledger.validNow() ||
                        !platform()))return fail(ledger.error.empty() ? "platform_changed" : ledger.error);
         if(active)confirmApplied();
-        if(g.features&QueueFrames)loop.queue.poll(s.identity,g.pkg,b,s.assist);
+        if(g.features&QueueFrames){
+            if(loop.queue.rate.present!=b.last_present_ns)loop.queue.poll(s.identity,g.pkg,b,s.assist);
+            s.tracking.submit(loop.queue.latest,mono());
+        }
         if (active && !armed) {
             if (!driver(clock0)) {
                 if (mono() - clock0 > 8 * S)return fail("no_driver_events");
                 return true;
             }
-            armed = true;
+            armed = true;s.controlWait="stabilizing";
             if(!dynamicMode())return next();
             s.phase="adaptive";clearWindow(mono());r.put(s,true);return true;
         }

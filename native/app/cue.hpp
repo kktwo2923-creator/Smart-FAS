@@ -20,12 +20,12 @@ struct CueBudget {
         shownFor=p;attemptedEpoch=epoch;lastAttempt=now;return true;
     }
 };
-inline unsigned systemUiUid() {
-    return []()->unsigned {
+inline unsigned knownPackageUid(const char *package) {
+    return [package]()->unsigned {
         int f[2];if(pipe2(f,O_CLOEXEC|O_NONBLOCK))return 0;
         pid_t pid=fork();
         if(pid==0){close(f[0]);if(dup2(f[1],1)<0)_exit(127);close(f[1]);
-            execl("/system/bin/cmd","cmd","package","list","packages","--user","0","-U","com.android.systemui",(char*)nullptr);_exit(127);}
+            execl("/system/bin/cmd","cmd","package","list","packages","--user","0","-U",package,(char*)nullptr);_exit(127);}
         close(f[1]);if(pid<0){close(f[0]);return 0;}
         Str text;bool eos=false;int st=-1;const auto deadline=bootNs()+400000000;
         for(int i=0;i<42&&bootNs()<deadline&&!eos;++i){
@@ -44,7 +44,7 @@ inline unsigned systemUiUid() {
         }
         if(q!=pid){if(q==0||(q<0&&errno==EINTR)){kill(pid,SIGKILL);while(waitpid(pid,&st,0)<0&&errno==EINTR){}}return 0;}
         if(!eos||!WIFEXITED(st)||WEXITSTATUS(st))return 0;
-        Lines rows(text);Str row;const Str prefix="package:com.android.systemui uid:";unsigned found=0;
+        Lines rows(text);Str row;const Str prefix=Str("package:")+package+" uid:";unsigned found=0;
         while(std::getline(rows,row))if(row.rfind(prefix,0)==0){
             const auto n=integer(row.substr(prefix.size()));
             if(!n||*n<1000||*n>19999||found)return 0;
@@ -53,6 +53,7 @@ inline unsigned systemUiUid() {
         return found;
     }();
 }
+inline unsigned systemUiUid(){return knownPackageUid("com.android.systemui");}
 inline bool protectedDex(const Str &p) {
     struct stat st{};
     return lstat(p.c_str(),&st)==0&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&!(st.st_mode&0222)&&st.st_size>100;

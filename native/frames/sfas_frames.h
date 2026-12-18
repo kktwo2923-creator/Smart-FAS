@@ -17,9 +17,18 @@ typedef enum {
     SFAS_F_DEFERRED
 } sfas_fstatus;
 typedef enum { SFAS_GATE_UNCONFIRMED=0, SFAS_GATE_CLEAR, SFAS_GATE_OVERLAY } sfas_gate;
+#define SFAS_HUD_API 1
+/* Optional, scoped to one collector. Never infer permission from a package name. */
+typedef struct {
+    int enabled;
+    unsigned scene_uid, sysui_uid, games_uid, sidebar_uid;
+    char pkg[SFAS_PKG_CAP]; uint32_t pid; uint64_t birth;
+} sfas_hud;
 typedef struct {
     char pkg[SFAS_PKG_CAP];
     sfas_gate gate;
+    unsigned hud_layers; int hud_enabled, hud_passed;
+    char hud_reason[24];
     int frame_readable; /* true only with a verified full game window; not a write permit */
 } sfas_foreground;
 sfas_fstatus sfas_frames_inspect(const char *const *allow,size_t count,sfas_foreground *out);
@@ -40,6 +49,9 @@ typedef struct {
 sfas_frames *sfas_frames_new(void);
 void sfas_frames_free(sfas_frames *s);
 void sfas_frames_reset(sfas_frames *s);
+void sfas_frames_set_hud(sfas_frames *s,const sfas_hud *policy);
+sfas_fstatus sfas_frames_recheck(sfas_frames *s,const char *pkg);
+void sfas_frames_last_guard(const sfas_frames *s,sfas_foreground *out);
 /* Read-only just-in-time foreground check. Exact, non-wildcard allowlist. On
  * failure pkg is empty. This check alone is NEVER proof of live presentations. */
 sfas_fstatus sfas_frames_guard(const char *const *allow, size_t count,
